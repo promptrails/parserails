@@ -307,7 +307,13 @@ func (w htmlWalker) emitList(list *html.Node, ordered bool, depth int, blocks *[
 		if ordered {
 			num += step
 		}
-		*blocks = append(*blocks, figures...)
+		// Mark these as the item's OWN figures (Indent>0) so the Markdown
+		// renderer keeps them inside the list item instead of treating them as a
+		// standalone figure that ends the list.
+		for _, fig := range figures {
+			fig.Indent = depth + 1
+			*blocks = append(*blocks, fig)
+		}
 		for _, nl := range nested {
 			w.emitList(nl, nl.DataAtom == atom.Ol, depth+1, blocks)
 		}

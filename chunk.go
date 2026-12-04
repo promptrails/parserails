@@ -106,6 +106,10 @@ func ChunkBlocks(blocks []Block, opt ChunkOptions) []Chunk {
 				parts = splitTable(b, cfg, budget)
 			case b.Kind == BlockTable || b.Kind == BlockFigure:
 				parts = []Block{b}
+			case b.Kind == BlockCode:
+				// Code's whitespace is significant: split on line boundaries, never
+				// word boundaries, so indentation and line breaks survive.
+				parts = splitCode(b, cfg, budget)
 			default:
 				parts = splitBlock(b, cfg, budget)
 			}
@@ -366,6 +370,36 @@ func splitTable(b Block, cfg chunkConfig, budget int) []Block {
 			}
 		}
 		cur = append(cur, row)
+	}
+	flush()
+	if len(out) == 0 {
+		return []Block{b}
+	}
+	return out
+}
+
+// splitCode splits an oversized code block on line boundaries, each part within
+// budget, preserving whitespace. A single line longer than the budget is kept
+// whole rather than broken mid-line, since breaking code changes its meaning.
+func splitCode(b Block, cfg chunkConfig, budget int) []Block {
+	lines := strings.Split(b.Text, "\n")
+	var out []Block
+	var cur []string
+	flush := func() {
+		if len(cur) == 0 {
+			return
+		}
+		out = append(out, withText(b, strings.Join(cur, "\n")))
+		cur = nil
+	}
+	for _, ln := range lines {
+		if len(cur) > 0 {
+			trial := strings.Join(append(append([]string(nil), cur...), ln), "\n")
+			if cfg.size(renderMarkdown([]Block{withText(b, trial)})) > budget {
+				flush()
+			}
+		}
+		cur = append(cur, ln)
 	}
 	flush()
 	if len(out) == 0 {

@@ -603,7 +603,7 @@ func TestMarkdownFigureStaysInsideWideMarkerItem(t *testing.T) {
 	// rather than being read as an indented code block after a terminated list.
 	blocks := []Block{
 		{Kind: BlockListItem, Indent: 0, Ordered: true, Marker: "100.", Text: "Parent"},
-		{Kind: BlockFigure, ID: "x"},
+		{Kind: BlockFigure, ID: "x", Indent: 1}, // the item's own image (Indent>0)
 		{Kind: BlockListItem, Indent: 1, Text: "Child"},
 	}
 	md := renderMarkdown(blocks)
@@ -612,6 +612,47 @@ func TestMarkdownFigureStaysInsideWideMarkerItem(t *testing.T) {
 	}
 	if !strings.Contains(md, "     - Child") {
 		t.Errorf("nested child not indented under the wide marker:\n%s", md)
+	}
+}
+
+func TestMarkdownStandaloneFigureAfterListNotIndented(t *testing.T) {
+	// A figure that follows a completed list (Indent 0 = not owned) must render
+	// at the left margin, not inherit the list's indentation.
+	blocks := []Block{
+		{Kind: BlockListItem, Indent: 0, Ordered: true, Marker: "100.", Text: "end"},
+		{Kind: BlockFigure, ID: "figure"},
+	}
+	md := renderMarkdown(blocks)
+	if !strings.Contains(md, "\n![](figure.png)") {
+		t.Errorf("standalone figure should be at the left margin:\n%s", md)
+	}
+}
+
+func TestMarkdownCodeFenceAvoidsBacktickCollision(t *testing.T) {
+	// A code sample that itself contains a ``` line must be fenced with a longer
+	// fence so it does not close early.
+	blocks := []Block{{Kind: BlockCode, Text: "```\nnested fence\n```"}}
+	md := renderMarkdown(blocks)
+	if !strings.Contains(md, "````") {
+		t.Errorf("fence not extended past inner backticks:\n%s", md)
+	}
+	if !strings.Contains(md, "nested fence") {
+		t.Errorf("code content lost:\n%s", md)
+	}
+}
+
+func TestChunkCodePreservesLineBreaks(t *testing.T) {
+	// An oversized code block must split on line boundaries with whitespace
+	// intact, never collapse to one line like prose.
+	code := strings.TrimRight(strings.Repeat("    indented_line()\n", 20), "\n")
+	chunks := ChunkBlocks([]Block{{Kind: BlockCode, Text: code}}, ChunkOptions{MaxChars: 80})
+	if len(chunks) < 2 {
+		t.Fatalf("expected the code to split, got %d chunk(s)", len(chunks))
+	}
+	for i, c := range chunks {
+		if !strings.Contains(c.Text, "    indented_line()") {
+			t.Errorf("chunk %d lost code indentation/line breaks:\n%q", i, c.Text)
+		}
 	}
 }
 

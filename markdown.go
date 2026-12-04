@@ -38,9 +38,11 @@ func renderMarkdown(blocks []Block) string {
 		if text == "" && block.Kind != BlockTable && block.Kind != BlockFigure {
 			continue
 		}
-		// A figure between list items (an item's own image) must not reset the
-		// list indentation context, or the next item drops to the top level.
-		if block.Kind != BlockListItem && block.Kind != BlockFigure {
+		// An item's OWN image (a figure the list walker marked with Indent>0)
+		// must not reset the list indentation, or the next item drops to the top
+		// level. A standalone figure after a list resets it like any other block.
+		ownedFigure := block.Kind == BlockFigure && block.Indent > 0
+		if block.Kind != BlockListItem && !ownedFigure {
 			listWidths = listWidths[:0]
 		}
 		// Consecutive list items form one list; everything else is separated
@@ -88,13 +90,16 @@ func renderMarkdown(blocks []Block) string {
 			listWidths = append(listWidths[:d], len(marker)+1)
 		case BlockCode:
 			// Preformatted: emit a fenced block with the text verbatim, so its
-			// line breaks and indentation survive.
-			b.WriteString("```\n")
+			// line breaks and indentation survive. The fence is longer than any
+			// backtick run in the content, so a code sample that itself contains
+			// ``` cannot close the block early.
+			fence := codeFence(block.Text)
+			b.WriteString(fence + "\n")
 			b.WriteString(block.Text)
 			if !strings.HasSuffix(block.Text, "\n") {
 				b.WriteByte('\n')
 			}
-			b.WriteString("```")
+			b.WriteString(fence)
 		case BlockTable:
 			b.WriteString(markdownTable(block))
 		case BlockFigure:
@@ -140,6 +145,27 @@ func minListIndent(blocks []Block) int {
 		return 0
 	}
 	return min
+}
+
+// codeFence returns a backtick fence at least three long and longer than any
+// run of backticks inside s, so the content cannot close the fence early.
+func codeFence(s string) string {
+	longest, run := 0, 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '`' {
+			run++
+			if run > longest {
+				longest = run
+			}
+		} else {
+			run = 0
+		}
+	}
+	n := 3
+	if longest+1 > n {
+		n = longest + 1
+	}
+	return strings.Repeat("`", n)
 }
 
 func clampLevel(level int) int {
