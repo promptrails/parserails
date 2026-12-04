@@ -99,7 +99,7 @@ func ChunkBlocks(blocks []Block, opt ChunkOptions) []Chunk {
 		// table, emit it whole.
 		if cfg.size(withOverlap(ov.text, renderMarkdown([]Block{b}))) > cfg.limit {
 			flush()
-			budget := cfg.splitBudget(ov)
+			budget := cfg.splitBudget()
 			var parts []Block
 			switch {
 			case b.Kind == BlockTable && cfg.splitTables:
@@ -121,14 +121,14 @@ func ChunkBlocks(blocks []Block, opt ChunkOptions) []Chunk {
 	return chunks
 }
 
-// carry is the overlap text from the previous chunk and its provenance, so a
-// chunk that begins with overlap still reports the page/kind that text came
-// from.
+// carry is the overlap text from the previous chunk and the pages/kinds of
+// every block it spans, so a chunk that begins with overlap still reports where
+// that text came from.
 type carry struct {
-	text string
-	page int
-	kind BlockKind
-	has  bool
+	text  string
+	pages []int
+	kinds []BlockKind
+	has   bool
 }
 
 // withOverlap prepends overlap text to a chunk body.
@@ -140,11 +140,12 @@ func withOverlap(tail, body string) string {
 }
 
 // splitBudget is the size a split part targets, leaving room for the overlap
-// that will be prepended.
-func (cfg chunkConfig) splitBudget(ov carry) int {
+// prepended to every part (not just the first). cfg.overlap is a byte count and
+// an upper bound on its size in tokens, so reserving it is safe in token mode.
+func (cfg chunkConfig) splitBudget() int {
 	budget := cfg.limit
-	if ov.text != "" {
-		budget -= cfg.size(ov.text) + cfg.size("\n\n")
+	if cfg.overlap > 0 {
+		budget -= cfg.overlap + cfg.size("\n\n")
 	}
 	if budget < 1 {
 		budget = 1
@@ -191,10 +192,10 @@ func emit(chunks *[]Chunk, group []Block, ov *carry, cfg chunkConfig) {
 	pages := pagesOf(group)
 	kinds := kindsOf(group)
 	if ov.has {
-		// The overlap text came from the previous chunk's tail; credit its page
-		// and kind so the chunk can still be cited to its real source.
-		pages = mergeInt(ov.page, pages)
-		kinds = mergeKind(ov.kind, kinds)
+		// The overlap repeats the previous chunk's tail; credit the pages and
+		// kinds it spans so the chunk can still be cited to its real sources.
+		pages = mergeInts(ov.pages, pages)
+		kinds = mergeKinds(ov.kinds, kinds)
 	}
 
 	c := Chunk{Text: text, Chars: len(text), Pages: pages, Kinds: kinds}
@@ -204,31 +205,59 @@ func emit(chunks *[]Chunk, group []Block, ov *carry, cfg chunkConfig) {
 	*chunks = append(*chunks, c)
 
 	if cfg.overlap > 0 {
-		last := group[len(group)-1]
-		*ov = carry{text: tail(body, cfg.overlap), page: last.Page, kind: last.Kind, has: true}
+		op, ok := overlapProvenance(group, cfg.overlap)
+		*ov = carry{text: tail(body, cfg.overlap), pages: op, kinds: ok, has: true}
 	} else {
 		*ov = carry{}
 	}
 }
 
-// mergeInt returns pages with v prepended if not already present.
-func mergeInt(v int, pages []int) []int {
-	for _, p := range pages {
-		if p == v {
-			return pages
+// overlapProvenance returns the pages and kinds of the trailing blocks whose
+// rendered text makes up (at least) the last overlapBytes of the group — i.e.
+// the blocks the overlap is drawn from — in document order.
+func overlapProvenance(group []Block, overlapBytes int) ([]int, []BlockKind) {
+	sum := 0
+	cut := len(group)
+	for i := len(group) - 1; i >= 0; i-- {
+		cut = i
+		sum += len(renderMarkdown([]Block{group[i]}))
+		if sum >= overlapBytes {
+			break
 		}
 	}
-	return append([]int{v}, pages...)
+	return pagesOf(group[cut:]), kindsOf(group[cut:])
 }
 
-// mergeKind returns kinds with v prepended if not already present.
-func mergeKind(v BlockKind, kinds []BlockKind) []BlockKind {
-	for _, k := range kinds {
-		if k == v {
-			return kinds
+// mergeInts prepends the items of a to b, dropping duplicates, preserving order.
+func mergeInts(a, b []int) []int {
+	seen := make(map[int]bool, len(b))
+	for _, v := range b {
+		seen[v] = true
+	}
+	out := make([]int, 0, len(a)+len(b))
+	for _, v := range a {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
 		}
 	}
-	return append([]BlockKind{v}, kinds...)
+	return append(out, b...)
+}
+
+// mergeKinds prepends the items of a to b, dropping duplicates, preserving order.
+func mergeKinds(a, b []BlockKind) []BlockKind {
+	seen := make(map[BlockKind]bool, len(b))
+	for _, v := range b {
+		seen[v] = true
+	}
+	out := make([]BlockKind, 0, len(a)+len(b))
+	for _, v := range a {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return append(out, b...)
 }
 
 // tail returns the last n bytes of s, trimmed to a rune boundary and, when

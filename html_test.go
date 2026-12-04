@@ -184,3 +184,33 @@ func TestHTMLKeepLinks(t *testing.T) {
 		t.Errorf("link not rendered: %q", doc.Text())
 	}
 }
+
+func TestHTMLKeepLinksInContainer(t *testing.T) {
+	// The anchor is a direct child of the div (not wrapped in a <p>).
+	src := `<html><body><div>See <a href="https://x.com">the site</a>.</div></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true, KeepLinks: true})
+	if !strings.Contains(doc.Text(), "[the site](https://x.com)") {
+		t.Errorf("link in a container not rendered: %q", doc.Text())
+	}
+}
+
+func TestHTMLCellBlockBoundary(t *testing.T) {
+	src := `<html><body><table><tr><td><p>First</p><p>Second</p></td><td>x</td></tr></table></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	var tbl *Block
+	for i := range doc.Blocks {
+		if doc.Blocks[i].Kind == BlockTable {
+			tbl = &doc.Blocks[i]
+		}
+	}
+	if tbl == nil {
+		t.Fatal("no table")
+	}
+	cell := tbl.Header[0].Text
+	if strings.Contains(cell, "FirstSecond") {
+		t.Errorf("adjacent blocks in a cell merged: %q", cell)
+	}
+	if !strings.Contains(cell, "First") || !strings.Contains(cell, "Second") {
+		t.Errorf("cell text lost: %q", cell)
+	}
+}

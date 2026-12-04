@@ -40,14 +40,29 @@ func ReadDelimitedDocument(data []byte) (*OfficeDocument, error) {
 	return &OfficeDocument{Format: FormatCSV, Blocks: []Block{block}}, nil
 }
 
-// detectDelimiter picks tab over comma when the first line has more tabs,
-// defaulting to comma.
+// detectDelimiter picks tab over comma when there are more tabs than commas
+// outside quoted fields, defaulting to comma. Counting outside quotes keeps a
+// quoted header like "Name, surname"\tAge from being read as comma-separated.
 func detectDelimiter(data []byte) rune {
-	line := data
-	if i := bytes.IndexByte(line, '\n'); i >= 0 {
-		line = line[:i]
+	const limit = 1 << 16
+	if len(data) > limit {
+		data = data[:limit]
 	}
-	if bytes.Count(line, []byte{'\t'}) > bytes.Count(line, []byte{','}) {
+	var commas, tabs int
+	inQuote := false
+	for i := 0; i < len(data); i++ {
+		switch c := data[i]; {
+		case c == '"':
+			inQuote = !inQuote
+		case inQuote:
+			// delimiters inside a quoted field don't count
+		case c == ',':
+			commas++
+		case c == '\t':
+			tabs++
+		}
+	}
+	if tabs > commas {
 		return '\t'
 	}
 	return ','

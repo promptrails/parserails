@@ -164,3 +164,44 @@ func TestChunkOverlapCarriesProvenance(t *testing.T) {
 		t.Errorf("an overlapped chunk should cite the overlap's source page; chunks=%+v", chunks)
 	}
 }
+
+func TestChunkSplitPartsRespectLimitWithOverlap(t *testing.T) {
+	// 40 copies of "word " as one oversized paragraph.
+	para := strings.TrimSpace(strings.Repeat("word ", 40))
+	chunks := ChunkBlocks([]Block{{Kind: BlockParagraph, Text: para}}, ChunkOptions{MaxChars: 50, Overlap: 20})
+	if len(chunks) < 2 {
+		t.Fatalf("expected several chunks, got %d", len(chunks))
+	}
+	for i, c := range chunks {
+		if c.Chars > 50 {
+			t.Errorf("split chunk %d is %d chars, over the 50 limit (overlap not reserved)", i, c.Chars)
+		}
+	}
+}
+
+func TestChunkOverlapProvenanceSpansBlocks(t *testing.T) {
+	// A short heading (page 0) + short body (page 1); a 40-byte overlap spans
+	// both, so the next chunk must cite page 0 and the heading kind too.
+	blocks := []Block{
+		{Kind: BlockHeading, Level: 1, Text: "H0", Page: 0},
+		{Kind: BlockParagraph, Text: "Body one", Page: 1},
+		{Kind: BlockParagraph, Text: strings.TrimSpace(strings.Repeat("filler ", 20)), Page: 2},
+	}
+	chunks := ChunkBlocks(blocks, ChunkOptions{MaxChars: 30, Overlap: 40})
+	found := false
+	for _, c := range chunks {
+		has0, hasHeading := false, false
+		for _, p := range c.Pages {
+			has0 = has0 || p == 0
+		}
+		for _, k := range c.Kinds {
+			hasHeading = hasHeading || k == BlockHeading
+		}
+		if has0 && hasHeading && len(c.Pages) > 1 {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no chunk carried the multi-block overlap's provenance; chunks=%+v", chunks)
+	}
+}

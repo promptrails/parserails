@@ -114,3 +114,18 @@ func TestReadEPUBDocument(t *testing.T) {
 		t.Error("chapters out of spine order")
 	}
 }
+
+func TestCSVDelimiterIgnoresQuotedComma(t *testing.T) {
+	// A TSV whose quoted header contains a comma must still parse as tab-separated.
+	doc, err := ReadDelimitedDocument([]byte("\"Name, surname\"\tAge\nDoe\t42\n"))
+	if err != nil {
+		t.Fatalf("ReadDelimitedDocument: %v", err)
+	}
+	tbl := doc.Blocks[0]
+	if len(tbl.Header) != 2 || tbl.Header[0].Text != "Name, surname" || tbl.Header[1].Text != "Age" {
+		t.Errorf("quoted-comma TSV header wrong: %+v", tbl.Header)
+	}
+	if len(tbl.Rows) != 1 || tbl.Rows[0][1].Text != "42" {
+		t.Errorf("rows wrong: %+v", tbl.Rows)
+	}
+}

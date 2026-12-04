@@ -127,7 +127,9 @@ func (w htmlWalker) walk(n *html.Node, blocks *[]Block) {
 			case c.DataAtom == atom.Br:
 				inline.WriteByte(' ')
 			case isInlineElement(c.DataAtom) && !containsImg(c):
-				inline.WriteString(w.gatherInline(c))
+				// gatherInlineNode (not gatherInline) so a top-level <a> still
+				// renders as a link when KeepLinks is set.
+				inline.WriteString(w.gatherInlineNode(c))
 			default:
 				// A container (div, section, blockquote, dd, …) or an inline
 				// element wrapping an image: recurse for nested structure.
@@ -319,7 +321,13 @@ func (w htmlWalker) gatherInlineNode(c *html.Node) string {
 			}
 			return text
 		default:
-			return w.gatherInline(c)
+			// Pad a block-level descendant with spaces so adjacent blocks inside
+			// a cell or list item (e.g. <td><p>A</p><p>B</p></td>) do not merge
+			// into "AB"; inline markup stays tight.
+			if isInlineElement(c.DataAtom) {
+				return w.gatherInline(c)
+			}
+			return " " + w.gatherInline(c) + " "
 		}
 	}
 	return ""
