@@ -221,7 +221,10 @@ func (p *Parser) parsePDFUnbounded(ctx context.Context, data []byte, opt ReadOpt
 		return nil, err
 	}
 
-	out := &Document{Pages: make([]Page, 0, len(pages))}
+	out := &Document{
+		Pages:    make([]Page, 0, len(pages)),
+		Metadata: pdfMetadata(inst, doc.Document, count.PageCount),
+	}
 	for _, index := range pages {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -233,6 +236,28 @@ func (p *Parser) parsePDFUnbounded(ctx context.Context, data []byte, opt ReadOpt
 		out.Pages = append(out.Pages, page)
 	}
 	return out, nil
+}
+
+// pdfMetadata reads the PDF Info dictionary (title, author, dates, …) via
+// PDFium. Missing or unreadable tags are left zero.
+func pdfMetadata(inst pdfium.Pdfium, docRef references.FPDF_DOCUMENT, pageCount int) DocumentMetadata {
+	meta := DocumentMetadata{PageCount: pageCount}
+	tag := func(name string) string {
+		resp, err := inst.FPDF_GetMetaText(&requests.FPDF_GetMetaText{Document: docRef, Tag: name})
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(resp.Value)
+	}
+	meta.Title = tag("Title")
+	meta.Author = tag("Author")
+	meta.Subject = tag("Subject")
+	meta.Keywords = splitKeywords(tag("Keywords"))
+	meta.Creator = tag("Creator")
+	meta.Producer = tag("Producer")
+	meta.Created = parsePDFDate(tag("CreationDate"))
+	meta.Modified = parsePDFDate(tag("ModDate"))
+	return meta
 }
 
 // openDocument opens a PDF, translating PDFium's password errors into an error

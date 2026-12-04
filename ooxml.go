@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // OfficeDocument is an office document read natively — straight out of the
@@ -21,8 +22,9 @@ import (
 // positions, and a spreadsheet keeps its real rows instead of a rendering of
 // them.
 type OfficeDocument struct {
-	Format Format
-	Blocks []Block
+	Format   Format
+	Blocks   []Block
+	Metadata DocumentMetadata
 }
 
 // Text renders the document as plain text.
@@ -92,7 +94,49 @@ func ReadOfficeDocument(data []byte, format Format) (*OfficeDocument, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &OfficeDocument{Format: format, Blocks: blocks}, nil
+	return &OfficeDocument{Format: format, Blocks: blocks, Metadata: ooxmlCoreMetadata(zr)}, nil
+}
+
+// ooxmlCoreMetadata reads docProps/core.xml (the OOXML "core properties") into
+// DocumentMetadata. A missing or malformed part yields zero metadata.
+func ooxmlCoreMetadata(zr *zip.Reader) DocumentMetadata {
+	data, err := zipEntry(zr, "docProps/core.xml")
+	if err != nil {
+		return DocumentMetadata{}
+	}
+	var core struct {
+		Title    string `xml:"http://purl.org/dc/elements/1.1/ title"`
+		Subject  string `xml:"http://purl.org/dc/elements/1.1/ subject"`
+		Creator  string `xml:"http://purl.org/dc/elements/1.1/ creator"`
+		Language string `xml:"http://purl.org/dc/elements/1.1/ language"`
+		Keywords string `xml:"http://schemas.openxmlformats.org/package/2006/metadata/core-properties keywords"`
+		Created  string `xml:"http://purl.org/dc/terms/ created"`
+		Modified string `xml:"http://purl.org/dc/terms/ modified"`
+	}
+	if err := xml.Unmarshal(data, &core); err != nil {
+		return DocumentMetadata{}
+	}
+	return DocumentMetadata{
+		Title:    strings.TrimSpace(core.Title),
+		Author:   strings.TrimSpace(core.Creator),
+		Subject:  strings.TrimSpace(core.Subject),
+		Keywords: splitKeywords(core.Keywords),
+		Language: strings.TrimSpace(core.Language),
+		Created:  parseW3CDate(core.Created),
+		Modified: parseW3CDate(core.Modified),
+	}
+}
+
+// parseW3CDate parses an OOXML W3CDTF timestamp (RFC 3339) into UTC; an
+// unparseable value yields the zero time.
+func parseW3CDate(s string) (t time.Time) {
+	if s = strings.TrimSpace(s); s == "" {
+		return t
+	}
+	if parsed, err := time.Parse(time.RFC3339, s); err == nil {
+		return parsed.UTC()
+	}
+	return t
 }
 
 // zipEntry reads one file out of a package.

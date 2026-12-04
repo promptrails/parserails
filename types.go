@@ -42,6 +42,11 @@ type Page struct {
 // Document is the result of parsing one input file.
 type Document struct {
 	Pages []Page `json:"pages"`
+
+	// Metadata is the document's descriptive metadata (title, author, dates,
+	// …) when the format carries it. Fields the format does not provide are
+	// left zero.
+	Metadata DocumentMetadata `json:"metadata,omitempty"`
 }
 
 // Words flattens every page's words into a single slice in reading order.
