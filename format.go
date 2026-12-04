@@ -46,6 +46,10 @@ const (
 	FormatZIP  Format = "zip"
 	FormatEML  Format = "eml"
 	FormatText Format = "txt"
+
+	FormatHTML Format = "html"
+	FormatEPUB Format = "epub"
+	FormatCSV  Format = "csv"
 )
 
 // IsImage reports whether the format is a raster image, which ParseRails reads
@@ -114,8 +118,10 @@ var byExt = map[string]Format{
 	".gif": FormatGIF, ".tif": FormatTIFF, ".tiff": FormatTIFF,
 	".bmp": FormatBMP, ".webp": FormatWEBP,
 	".zip": FormatZIP, ".eml": FormatEML,
-	".txt": FormatText, ".md": FormatText, ".csv": FormatText,
-	".tsv": FormatText, ".json": FormatText, ".log": FormatText,
+	".txt": FormatText, ".md": FormatText, ".json": FormatText, ".log": FormatText,
+	".html": FormatHTML, ".htm": FormatHTML, ".xhtml": FormatHTML,
+	".epub": FormatEPUB,
+	".csv":  FormatCSV, ".tsv": FormatCSV,
 }
 
 // FormatByName maps a file name or path to a format by its extension alone.
@@ -167,10 +173,27 @@ func Sniff(data []byte) Format {
 	if looksLikeEmail(data) {
 		return FormatEML
 	}
+	if looksLikeHTML(data) {
+		return FormatHTML
+	}
 	if looksLikeText(data) {
 		return FormatText
 	}
 	return FormatUnknown
+}
+
+// looksLikeHTML reports whether the data begins (after any whitespace or BOM)
+// with an HTML document marker. It is deliberately strict — `<!doctype html>`
+// or an `<html` tag — so an XML file or a stray angle bracket is not taken for
+// HTML.
+func looksLikeHTML(data []byte) bool {
+	head := data
+	if len(head) > sniffLimit {
+		head = head[:sniffLimit]
+	}
+	head = bytes.TrimLeft(head, " \t\r\n\xef\xbb\xbf")
+	lower := bytes.ToLower(head)
+	return bytes.HasPrefix(lower, []byte("<!doctype html")) || bytes.HasPrefix(lower, []byte("<html"))
 }
 
 // isBMP reports whether the data is a Windows bitmap.
@@ -234,6 +257,8 @@ func sniffZip(data []byte) Format {
 					return FormatODS
 				case strings.Contains(mt, "opendocument.presentation"):
 					return FormatODP
+				case strings.Contains(mt, "epub+zip"):
+					return FormatEPUB
 				}
 			}
 		}

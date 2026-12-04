@@ -45,15 +45,21 @@ func TestSniff(t *testing.T) {
 }
 
 func TestSniffDoesNotMistakeTextForBinary(t *testing.T) {
-	// Two ASCII letters are not a format. These all used to sniff wrong.
-	cases := map[string]string{
+	// Two ASCII letters are not a binary format. These all used to sniff wrong
+	// (a CSV starting "BM..." as a bitmap, a memo "From..." as e-mail).
+	cases := map[string]Format{
+		"report.csv": FormatCSV, // text-like, not a BMP bitmap
+		"memo.txt":   FormatText,
+		"notes.md":   FormatText,
+	}
+	bodies := map[string]string{
 		"report.csv": "BMI,weight\n22,70\n",
 		"memo.txt":   "From the desk of the CFO, a note about Q3.",
 		"notes.md":   "BM is short for body mass, as everyone knows.",
 	}
-	for name, body := range cases {
-		if got := Detect(name, []byte(body)); got != FormatText {
-			t.Errorf("Detect(%s) = %s, want txt", name, got)
+	for name, want := range cases {
+		if got := Detect(name, []byte(bodies[name])); got != want {
+			t.Errorf("Detect(%s) = %s, want %s", name, got, want)
 		}
 	}
 
