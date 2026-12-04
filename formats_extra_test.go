@@ -258,3 +258,33 @@ func TestEPUBMissingChapterReported(t *testing.T) {
 		t.Error("a missing spine chapter should be reported, not silently dropped")
 	}
 }
+
+func TestEPUBMetadataCharged(t *testing.T) {
+	// A small EPUB whose OPF carries a large padded title. With a tiny budget,
+	// the metadata read must be bounded (not decompress the whole 200 KB title).
+	bigTitle := strings.Repeat("x", 200000)
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	wr := func(n, b string) { w, _ := zw.Create(n); _, _ = w.Write([]byte(b)) }
+	wr("mimetype", "application/epub+zip")
+	wr("META-INF/container.xml", `<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="c.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`)
+	wr("c.opf", `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>`+bigTitle+`</dc:title></metadata><manifest><item id="c1" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>`)
+	wr("c.xhtml", "<html><body><p>hi</p></body></html>")
+	_ = zw.Close()
+
+	p, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	node, err := p.Extract(context.Background(), buf.Bytes(), ExtractOptions{MaxBytes: 4096})
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	// The oversized OPF is bounded, so it cannot be parsed in full: the node is
+	// reported with an error rather than silently decompressing 200 KB.
+	if node.Err == nil && len(node.Text) > 8192 {
+		t.Errorf("EPUB metadata bypassed the byte budget: textlen=%d err=%v", len(node.Text), node.Err)
+	}
+}

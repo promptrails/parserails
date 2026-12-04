@@ -319,3 +319,62 @@ func TestHTMLInlineBoilerplateStripped(t *testing.T) {
 		t.Errorf("real text lost: %q", txt)
 	}
 }
+
+func TestHTMLTableColspan(t *testing.T) {
+	src := `<html><body><table>
+	<tr><th>Item</th><th>Qty</th><th>Price</th></tr>
+	<tr><td colspan="2">Total</td><td>100</td></tr>
+	</table></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	var tbl *Block
+	for i := range doc.Blocks {
+		if doc.Blocks[i].Kind == BlockTable {
+			tbl = &doc.Blocks[i]
+		}
+	}
+	if tbl == nil || len(tbl.Rows) != 1 || len(tbl.Rows[0]) != 3 {
+		t.Fatalf("colspan row shape wrong: %+v", tbl)
+	}
+	if tbl.Rows[0][0].Text != "Total" || tbl.Rows[0][1].Text != "" || tbl.Rows[0][2].Text != "100" {
+		t.Errorf("colspan placed values wrong: %+v", tbl.Rows[0])
+	}
+}
+
+func TestHTMLTableRowspan(t *testing.T) {
+	src := `<html><body><table><tr><td rowspan="2">A</td><td>B</td></tr><tr><td>C</td></tr></table></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	var tbl *Block
+	for i := range doc.Blocks {
+		if doc.Blocks[i].Kind == BlockTable {
+			tbl = &doc.Blocks[i]
+		}
+	}
+	// header = first row [A, B]; second row should be ["", C] (col 0 held by rowspan).
+	if tbl == nil || len(tbl.Rows) != 1 || len(tbl.Rows[0]) != 2 || tbl.Rows[0][0].Text != "" || tbl.Rows[0][1].Text != "C" {
+		t.Errorf("rowspan placed values wrong: %+v", tbl)
+	}
+}
+
+func TestHTMLOrderedListNumbering(t *testing.T) {
+	src := `<html><body><ol start="4"><li>four</li><li value="8">eight</li><li>nine</li></ol></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	var markers []string
+	for _, b := range doc.Blocks {
+		if b.Kind == BlockListItem {
+			markers = append(markers, b.Marker)
+		}
+	}
+	want := []string{"4.", "8.", "9."}
+	if len(markers) != 3 || markers[0] != want[0] || markers[1] != want[1] || markers[2] != want[2] {
+		t.Errorf("ordered markers = %v, want %v", markers, want)
+	}
+}
+
+func TestHTMLListItemBoilerplateStripped(t *testing.T) {
+	src := `<html><body><article><ul><li>` + strings.Repeat("real item text. ", 10) + `visible<template>hidden template</template><div class="share">Share this</div></li></ul></article></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src))
+	txt := doc.Text()
+	if strings.Contains(txt, "hidden template") || strings.Contains(txt, "Share this") {
+		t.Errorf("list-item boilerplate not stripped: %q", txt)
+	}
+}

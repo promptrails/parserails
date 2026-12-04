@@ -418,8 +418,9 @@ func (w *walker) read(ctx context.Context, node *Node, data []byte) {
 			node.Err = fmt.Errorf("%w: unpacked size limit reached", errLimitReached)
 			return
 		}
+		budget := w.remaining // snapshot: the abandoned worker must not read mutable walker state
 		res, err := bounded(ctx, w.parser, func(context.Context) (epubResult, error) {
-			doc, read, err := readEPUB(data, w.remaining)
+			doc, read, err := readEPUB(data, budget)
 			return epubResult{doc: doc, read: read}, err
 		})
 		w.remaining -= res.read // charge all decompressed bytes, not just text

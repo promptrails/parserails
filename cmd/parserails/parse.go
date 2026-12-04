@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/promptrails/parserails"
 )
@@ -75,7 +76,7 @@ func cmdParse(args []string) error {
 	// Non-geometry native formats (HTML, EPUB, CSV/TSV, plain text) have no page
 	// layout to lay out; read them natively and render from their blocks.
 	if detected := parserails.Detect(inputName(fs.Arg(0)), data); detected.NativelyReadable() && !detected.IsOOXML() {
-		return writeNativeDocument(data, detected, *format)
+		return writeNativeDocument(data, detected, *format, *common.timeout)
 	}
 
 	// -native-office means "do not call LibreOffice". Honour it here rather
@@ -112,9 +113,9 @@ func cmdParse(args []string) error {
 }
 
 // writeNativeDocument reads a native (no-geometry) document — HTML, EPUB,
-// CSV/TSV or plain text — and renders it in the requested format.
-func writeNativeDocument(data []byte, format parserails.Format, out string) error {
-	doc, err := parserails.ReadDocument(data, format)
+// CSV/TSV or plain text — honoring the requested timeout, and renders it.
+func writeNativeDocument(data []byte, format parserails.Format, out string, timeout time.Duration) error {
+	doc, err := readDocumentTimed(data, format, timeout)
 	if err != nil {
 		return err
 	}
@@ -129,6 +130,30 @@ func writeNativeDocument(data []byte, format parserails.Format, out string) erro
 		_, err = fmt.Println(doc.Text())
 	}
 	return err
+}
+
+// readDocumentTimed runs ReadDocument under a timeout. Like the library's
+// bounded path, a timed-out read is abandoned (its goroutine finishes in the
+// background) rather than killed.
+func readDocumentTimed(data []byte, format parserails.Format, timeout time.Duration) (*parserails.OfficeDocument, error) {
+	if timeout <= 0 {
+		return parserails.ReadDocument(data, format)
+	}
+	type result struct {
+		doc *parserails.OfficeDocument
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		doc, err := parserails.ReadDocument(data, format)
+		ch <- result{doc, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.doc, r.err
+	case <-time.After(timeout):
+		return nil, fmt.Errorf("parserails: parsing %s timed out after %s", format, timeout)
+	}
 }
 
 // writeNativeOffice renders an OOXML package without LibreOffice, reporting

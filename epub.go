@@ -33,19 +33,40 @@ func readEPUB(data []byte, maxBytes int64) (*OfficeDocument, int64, error) {
 		return nil, 0, fmt.Errorf("parserails: read epub: %w", err)
 	}
 
-	// The OPF package is small; cap it defensively.
-	opfPath, err := epubRootfile(zr)
-	if err != nil {
-		return nil, 0, err
+	// Metadata (container.xml, OPF) is decompressed and charged against the same
+	// budget as the chapters, so it cannot bypass the limit. The metadata cap is
+	// the smaller of the remaining budget and a defensive ceiling.
+	var read int64
+	metaCap := func() int64 {
+		const ceiling = 4 << 20
+		if maxBytes < 0 {
+			return ceiling
+		}
+		if rem := maxBytes - read; rem < ceiling {
+			return rem
+		}
+		return ceiling
 	}
-	opfData, err := zipEntryLimited(zr, opfPath, 4<<20)
+
+	containerData, _, err := readEntryCapped(zr, "META-INF/container.xml", metaCap())
+	read += int64(len(containerData))
 	if err != nil {
-		return nil, 0, fmt.Errorf("parserails: read epub package: %w", err)
+		return nil, read, fmt.Errorf("parserails: epub has no container.xml: %w", err)
+	}
+	opfPath, err := parseContainer(containerData)
+	if err != nil {
+		return nil, read, err
+	}
+
+	opfData, _, err := readEntryCapped(zr, opfPath, metaCap())
+	read += int64(len(opfData))
+	if err != nil {
+		return nil, read, fmt.Errorf("parserails: read epub package: %w", err)
 	}
 
 	var pkg opfPackage
 	if err := xml.Unmarshal(opfData, &pkg); err != nil {
-		return nil, 0, fmt.Errorf("parserails: parse epub package: %w", err)
+		return nil, read, fmt.Errorf("parserails: parse epub package: %w", err)
 	}
 
 	href := make(map[string]opfItem, len(pkg.Manifest.Items))
@@ -55,7 +76,6 @@ func readEPUB(data []byte, maxBytes int64) (*OfficeDocument, int64, error) {
 	opfDir := path.Dir(opfPath)
 
 	var blocks []Block
-	var read int64
 	truncated := false
 	var spineErr error
 	for _, ref := range pkg.Spine.ItemRefs {
@@ -164,12 +184,8 @@ func (p opfPackage) metadata() DocumentMetadata {
 	}
 }
 
-// epubRootfile reads META-INF/container.xml and returns the OPF package path.
-func epubRootfile(zr *zip.Reader) (string, error) {
-	data, err := zipEntry(zr, "META-INF/container.xml")
-	if err != nil {
-		return "", fmt.Errorf("parserails: epub has no container.xml: %w", err)
-	}
+// parseContainer reads the OPF package path from META-INF/container.xml.
+func parseContainer(data []byte) (string, error) {
 	var container struct {
 		Rootfiles []struct {
 			FullPath string `xml:"full-path,attr"`

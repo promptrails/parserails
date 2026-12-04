@@ -3,6 +3,7 @@ package parserails
 import (
 	"bytes"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -232,21 +233,41 @@ func (w htmlWalker) skipElement(n *html.Node) bool {
 // emitList turns a <ul>/<ol>'s items into list-item blocks, recursing into
 // nested lists with an increasing indent.
 func (w htmlWalker) emitList(list *html.Node, ordered bool, depth int, blocks *[]Block) {
-	n := 0
+	// Ordered lists honor start, reversed and per-item value.
+	num, step := 1, 1
+	if ordered {
+		if s := htmlAttr(list, "start"); s != "" {
+			if v, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
+				num = v
+			}
+		}
+		if hasAttr(list, "reversed") {
+			step = -1
+		}
+	}
 	for li := list.FirstChild; li != nil; li = li.NextSibling {
 		if li.Type != html.ElementNode || li.DataAtom != atom.Li {
 			continue
 		}
-		n++
+		if ordered {
+			if v := htmlAttr(li, "value"); v != "" {
+				if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+					num = n
+				}
+			}
+		}
 		text, figures, nested := w.scanListItem(li)
 		if t := normalizeSpace(text); t != "" {
 			b := Block{Kind: BlockListItem, Text: t, Ordered: ordered, Indent: depth}
 			if ordered {
-				b.Marker = fmt.Sprintf("%d.", n)
+				b.Marker = fmt.Sprintf("%d.", num)
 			} else {
 				b.Marker = "-"
 			}
 			*blocks = append(*blocks, b)
+		}
+		if ordered {
+			num += step
 		}
 		*blocks = append(*blocks, figures...)
 		for _, nl := range nested {
@@ -268,9 +289,9 @@ func (w htmlWalker) scanListItem(li *html.Node) (text string, figures []Block, n
 			case c.Type == html.TextNode:
 				b.WriteString(c.Data)
 			case c.Type != html.ElementNode:
+			case w.skipElement(c): // non-content, or stripped boilerplate (share widgets, …)
 			case c.DataAtom == atom.Ul || c.DataAtom == atom.Ol:
 				nested = append(nested, c) // its own text/figures come from recursion
-			case c.DataAtom == atom.Script || c.DataAtom == atom.Style:
 			case c.DataAtom == atom.Img:
 				if fig, ok := imgFigure(c); ok {
 					figures = append(figures, fig)
@@ -293,36 +314,66 @@ func (w htmlWalker) scanListItem(li *html.Node) (text string, figures []Block, n
 	return b.String(), figures, nested
 }
 
-// htmlTable builds a table block, taking a <th> row (or the first row) as the
-// header.
+// htmlTable builds a table block from a <table>, taking a <th> row (or the
+// first row) as the header. It lays cells onto a grid so colspan and rowspan
+// keep every value under its correct column.
 func (w htmlWalker) htmlTable(table *html.Node) (Block, bool) {
 	var rows [][]Cell
 	var header []Cell
 	haveHeader := false
+	carries := map[int]*rowspanCarry{} // column -> cell carried down by a rowspan
 
 	visitRow := func(tr *html.Node) {
-		var cells []Cell
-		isHeader := false
+		cells := make([]*html.Node, 0)
 		for cell := tr.FirstChild; cell != nil; cell = cell.NextSibling {
-			if cell.Type != html.ElementNode {
+			if cell.Type == html.ElementNode && (cell.DataAtom == atom.Th || cell.DataAtom == atom.Td) {
+				cells = append(cells, cell)
+			}
+		}
+		if len(cells) == 0 && len(carries) == 0 {
+			return
+		}
+
+		var row []Cell
+		isHeader := false
+		col, ci := 0, 0
+		for ci < len(cells) || carries[col] != nil {
+			if c := carries[col]; c != nil {
+				row = append(row, Cell{}) // position occupied by a rowspan above
+				c.rowsLeft--
+				if c.rowsLeft <= 0 {
+					delete(carries, col)
+				}
+				col++
 				continue
 			}
+			cell := cells[ci]
+			ci++
 			if cell.DataAtom == atom.Th {
 				isHeader = true
 			}
-			if cell.DataAtom == atom.Th || cell.DataAtom == atom.Td {
-				cells = append(cells, Cell{Text: normalizeSpace(w.gatherInline(cell))})
+			text := normalizeSpace(w.gatherInline(cell))
+			colspan := attrInt(cell, "colspan", 1)
+			rowspan := attrInt(cell, "rowspan", 1)
+			for k := 0; k < colspan; k++ {
+				c := Cell{}
+				if k == 0 {
+					c.Text = text
+				}
+				row = append(row, c)
+				if rowspan > 1 {
+					carries[col+k] = &rowspanCarry{rowsLeft: rowspan - 1}
+				}
 			}
+			col += colspan
 		}
-		if len(cells) == 0 {
-			return
-		}
+
 		if isHeader && !haveHeader {
-			header = cells
+			header = row
 			haveHeader = true
 			return
 		}
-		rows = append(rows, cells)
+		rows = append(rows, row)
 	}
 
 	var walkRows func(*html.Node)
@@ -348,6 +399,16 @@ func (w htmlWalker) htmlTable(table *html.Node) (Block, bool) {
 		return Block{}, false
 	}
 	return Block{Kind: BlockTable, Header: header, Rows: rows}, true
+}
+
+type rowspanCarry struct{ rowsLeft int }
+
+// attrInt reads an integer attribute, clamped to at least 1, with a default.
+func attrInt(n *html.Node, key string, def int) int {
+	if v, err := strconv.Atoi(strings.TrimSpace(htmlAttr(n, key))); err == nil && v >= 1 {
+		return v
+	}
+	return def
 }
 
 // emitFigures emits a figure block for each <img> descendant.
@@ -536,6 +597,17 @@ func htmlAttr(n *html.Node, key string) string {
 		}
 	}
 	return ""
+}
+
+// hasAttr reports whether an element has the attribute (for boolean attributes
+// like `reversed` whose value is empty).
+func hasAttr(n *html.Node, key string) bool {
+	for _, a := range n.Attr {
+		if a.Key == key {
+			return true
+		}
+	}
+	return false
 }
 
 // nodeText gathers all descendant text verbatim.
