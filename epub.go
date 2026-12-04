@@ -1,0 +1,148 @@
+package parserails
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/xml"
+	"fmt"
+	"net/url"
+	"path"
+	"strings"
+	"time"
+)
+
+// ReadEPUBDocument reads an EPUB (a ZIP of XHTML content described by an OPF
+// package) into structured blocks, concatenating its spine documents in reading
+// order. Each content document is parsed with the same HTML reader, so the
+// result has the usual Blocks/Markdown/Text plus metadata from the OPF.
+func ReadEPUBDocument(data []byte) (*OfficeDocument, error) {
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, fmt.Errorf("parserails: read epub: %w", err)
+	}
+
+	opfPath, err := epubRootfile(zr)
+	if err != nil {
+		return nil, err
+	}
+	opfData, err := zipEntry(zr, opfPath)
+	if err != nil {
+		return nil, fmt.Errorf("parserails: read epub package: %w", err)
+	}
+
+	var pkg opfPackage
+	if err := xml.Unmarshal(opfData, &pkg); err != nil {
+		return nil, fmt.Errorf("parserails: parse epub package: %w", err)
+	}
+
+	href := make(map[string]opfItem, len(pkg.Manifest.Items))
+	for _, it := range pkg.Manifest.Items {
+		href[it.ID] = it
+	}
+	opfDir := path.Dir(opfPath)
+
+	var blocks []Block
+	for _, ref := range pkg.Spine.ItemRefs {
+		it, ok := href[ref.IDRef]
+		if !ok || !isXHTMLMedia(it.MediaType) {
+			continue
+		}
+		content, err := zipEntry(zr, resolveHref(opfDir, it.Href))
+		if err != nil {
+			continue
+		}
+		bl, err := htmlDocBlocks(content)
+		if err != nil {
+			continue
+		}
+		blocks = append(blocks, bl...)
+	}
+
+	return &OfficeDocument{Format: FormatEPUB, Blocks: blocks, Metadata: pkg.metadata()}, nil
+}
+
+type opfItem struct {
+	ID        string `xml:"id,attr"`
+	Href      string `xml:"href,attr"`
+	MediaType string `xml:"media-type,attr"`
+}
+
+type opfPackage struct {
+	Metadata struct {
+		Title    string `xml:"http://purl.org/dc/elements/1.1/ title"`
+		Creator  string `xml:"http://purl.org/dc/elements/1.1/ creator"`
+		Subject  string `xml:"http://purl.org/dc/elements/1.1/ subject"`
+		Language string `xml:"http://purl.org/dc/elements/1.1/ language"`
+		Date     string `xml:"http://purl.org/dc/elements/1.1/ date"`
+	} `xml:"metadata"`
+	Manifest struct {
+		Items []opfItem `xml:"item"`
+	} `xml:"manifest"`
+	Spine struct {
+		ItemRefs []struct {
+			IDRef string `xml:"idref,attr"`
+		} `xml:"itemref"`
+	} `xml:"spine"`
+}
+
+func (p opfPackage) metadata() DocumentMetadata {
+	return DocumentMetadata{
+		Title:    strings.TrimSpace(p.Metadata.Title),
+		Author:   strings.TrimSpace(p.Metadata.Creator),
+		Subject:  strings.TrimSpace(p.Metadata.Subject),
+		Language: strings.TrimSpace(p.Metadata.Language),
+		Created:  parseEPUBDate(p.Metadata.Date),
+	}
+}
+
+// epubRootfile reads META-INF/container.xml and returns the OPF package path.
+func epubRootfile(zr *zip.Reader) (string, error) {
+	data, err := zipEntry(zr, "META-INF/container.xml")
+	if err != nil {
+		return "", fmt.Errorf("parserails: epub has no container.xml: %w", err)
+	}
+	var container struct {
+		Rootfiles []struct {
+			FullPath string `xml:"full-path,attr"`
+		} `xml:"rootfiles>rootfile"`
+	}
+	if err := xml.Unmarshal(data, &container); err != nil {
+		return "", fmt.Errorf("parserails: parse epub container: %w", err)
+	}
+	if len(container.Rootfiles) == 0 || container.Rootfiles[0].FullPath == "" {
+		return "", fmt.Errorf("parserails: epub container names no package")
+	}
+	return container.Rootfiles[0].FullPath, nil
+}
+
+// resolveHref resolves a manifest href (relative to the OPF directory,
+// possibly URL-encoded and with a fragment) to a ZIP entry path.
+func resolveHref(opfDir, href string) string {
+	if i := strings.IndexByte(href, '#'); i >= 0 {
+		href = href[:i]
+	}
+	if decoded, err := url.PathUnescape(href); err == nil {
+		href = decoded
+	}
+	if opfDir == "." || opfDir == "" {
+		return path.Clean(href)
+	}
+	return path.Clean(opfDir + "/" + href)
+}
+
+func isXHTMLMedia(mt string) bool {
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	return strings.Contains(mt, "xhtml") || mt == "text/html"
+}
+
+// parseEPUBDate parses an OPF dc:date, which may be a full RFC 3339 timestamp,
+// a date, or just a year.
+func parseEPUBDate(s string) time.Time {
+	s = strings.TrimSpace(s)
+	for _, layout := range []string{time.RFC3339, "2006-01-02", "2006-01", "2006"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC()
+		}
+	}
+	return time.Time{}
+}

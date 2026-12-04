@@ -1,0 +1,116 @@
+package parserails
+
+import (
+	"archive/zip"
+	"bytes"
+	"strings"
+	"testing"
+)
+
+func TestReadTextDocument(t *testing.T) {
+	doc := ReadTextDocument([]byte("First paragraph\nwrapped line.\n\nSecond paragraph."))
+	if len(doc.Blocks) != 2 {
+		t.Fatalf("expected 2 paragraphs, got %d", len(doc.Blocks))
+	}
+	if doc.Blocks[0].Text != "First paragraph wrapped line." {
+		t.Errorf("paragraph 0 = %q", doc.Blocks[0].Text)
+	}
+}
+
+func TestReadCSVDocument(t *testing.T) {
+	doc, err := ReadDelimitedDocument([]byte("name,age\nAda,36\nBob,40\n"))
+	if err != nil {
+		t.Fatalf("ReadDelimitedDocument: %v", err)
+	}
+	if len(doc.Blocks) != 1 || doc.Blocks[0].Kind != BlockTable {
+		t.Fatalf("expected one table block, got %+v", doc.Blocks)
+	}
+	tbl := doc.Blocks[0]
+	if len(tbl.Header) != 2 || tbl.Header[0].Text != "name" {
+		t.Errorf("header: %+v", tbl.Header)
+	}
+	if len(tbl.Rows) != 2 || tbl.Rows[1][0].Text != "Bob" {
+		t.Errorf("rows: %+v", tbl.Rows)
+	}
+}
+
+func TestReadTSVAutodetect(t *testing.T) {
+	doc, err := ReadDelimitedDocument([]byte("name\tage\nAda\t36\n"))
+	if err != nil {
+		t.Fatalf("ReadDelimitedDocument: %v", err)
+	}
+	tbl := doc.Blocks[0]
+	if len(tbl.Header) != 2 || tbl.Header[1].Text != "age" {
+		t.Errorf("tab delimiter not detected: %+v", tbl.Header)
+	}
+}
+
+func buildEPUB(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	write := func(name, body string) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatalf("zip write %s: %v", name, err)
+		}
+	}
+	write("mimetype", "application/epub+zip")
+	write("META-INF/container.xml", `<?xml version="1.0"?>
+<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`)
+	write("OEBPS/content.opf", `<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>A Short Book</dc:title>
+    <dc:creator>Ada Lovelace</dc:creator>
+    <dc:language>en</dc:language>
+    <dc:date>1843</dc:date>
+  </metadata>
+  <manifest>
+    <item id="c1" href="chap1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="chap2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="c1"/>
+    <itemref idref="c2"/>
+  </spine>
+</package>`)
+	write("OEBPS/chap1.xhtml", `<html><body><h1>Chapter One</h1><p>In the beginning.</p></body></html>`)
+	write("OEBPS/chap2.xhtml", `<html><body><h1>Chapter Two</h1><p>And then more.</p></body></html>`)
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestReadEPUBDocument(t *testing.T) {
+	data := buildEPUB(t)
+
+	if got := Sniff(data); got != FormatEPUB {
+		t.Errorf("EPUB sniff = %s", got)
+	}
+
+	doc, err := ReadEPUBDocument(data)
+	if err != nil {
+		t.Fatalf("ReadEPUBDocument: %v", err)
+	}
+	if doc.Metadata.Title != "A Short Book" || doc.Metadata.Author != "Ada Lovelace" || doc.Metadata.Language != "en" {
+		t.Errorf("metadata: %+v", doc.Metadata)
+	}
+	if doc.Metadata.Created.Year() != 1843 {
+		t.Errorf("date not parsed: %v", doc.Metadata.Created)
+	}
+	md := doc.Markdown()
+	// Both chapters, in spine order.
+	if !strings.Contains(md, "# Chapter One") || !strings.Contains(md, "# Chapter Two") {
+		t.Errorf("chapters missing:\n%s", md)
+	}
+	if strings.Index(md, "Chapter One") > strings.Index(md, "Chapter Two") {
+		t.Error("chapters out of spine order")
+	}
+}

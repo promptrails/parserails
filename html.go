@@ -29,6 +29,22 @@ func ReadHTMLDocument(data []byte) (*OfficeDocument, error) {
 	return &OfficeDocument{Format: FormatHTML, Blocks: blocks, Metadata: meta}, nil
 }
 
+// htmlDocBlocks parses one HTML/XHTML document into blocks, without metadata.
+// It is what the EPUB reader uses for each content document.
+func htmlDocBlocks(data []byte) ([]Block, error) {
+	root, err := html.Parse(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("parserails: parse html: %w", err)
+	}
+	body := findAtom(root, atom.Body)
+	if body == nil {
+		body = root
+	}
+	var blocks []Block
+	walkHTML(body, &blocks)
+	return blocks, nil
+}
+
 // walkHTML turns an element's children into blocks. Block-level elements emit a
 // block; inline content between them is gathered into paragraphs; other
 // containers are recursed into.
