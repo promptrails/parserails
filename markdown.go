@@ -25,13 +25,17 @@ func (d *Document) MarkdownWith(opt BlockOptions) string {
 // package, which produce the same blocks by other means.
 func renderMarkdown(blocks []Block) string {
 	var (
-		b    strings.Builder
-		last BlockKind
+		b          strings.Builder
+		last       BlockKind
+		listWidths []int // marker width (incl. trailing space) at each list depth
 	)
 	for _, block := range blocks {
 		text := strings.TrimSpace(block.Text)
 		if text == "" && block.Kind != BlockTable && block.Kind != BlockFigure {
 			continue
+		}
+		if block.Kind != BlockListItem {
+			listWidths = listWidths[:0]
 		}
 		// Consecutive list items form one list; everything else is separated
 		// by a blank line.
@@ -49,14 +53,24 @@ func renderMarkdown(blocks []Block) string {
 			b.WriteByte(' ')
 			b.WriteString(text)
 		case BlockListItem:
-			if block.Indent > 0 {
-				b.WriteString(strings.Repeat("  ", block.Indent))
+			// Indent to the content column of the ancestor markers, so a nested
+			// list sits inside its parent item (CommonMark needs the indent to
+			// reach the parent's content, which "- " and "1. " differ on).
+			d := block.Indent
+			indent := 0
+			for i := 0; i < d && i < len(listWidths); i++ {
+				indent += listWidths[i]
 			}
+			b.WriteString(strings.Repeat(" ", indent))
+			marker := "-"
 			if block.Ordered {
-				b.WriteString(block.Marker + " " + text)
-			} else {
-				b.WriteString("- " + text)
+				marker = block.Marker
 			}
+			b.WriteString(marker + " " + text)
+			if d > len(listWidths) {
+				d = len(listWidths)
+			}
+			listWidths = append(listWidths[:d], len(marker)+1)
 		case BlockTable:
 			b.WriteString(markdownTable(block))
 		case BlockFigure:

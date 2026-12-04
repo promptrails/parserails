@@ -271,3 +271,39 @@ func TestHTMLNestedListThroughContainer(t *testing.T) {
 		t.Errorf("outer item swallowed the nested list text: %q", items[0].Text)
 	}
 }
+
+func TestHTMLXMLDeclaredUTF8(t *testing.T) {
+	// ASCII head, UTF-8 body, declared only via the XML declaration (no HTML
+	// meta charset). Without honoring it, charset heuristics corrupt "café".
+	pad := strings.Repeat("ascii padding word ", 80)
+	src := `<?xml version="1.0" encoding="UTF-8"?><html><body><article><p>` + pad + `café</p></article></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	if !strings.Contains(doc.Text(), "café") {
+		t.Errorf("XML-declared UTF-8 corrupted: %q", doc.Text())
+	}
+}
+
+func TestHTMLNestedListMarkdownIndent(t *testing.T) {
+	src := `<html><body><ol><li>outer<ul><li>inner</li></ul></li></ol></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	md := doc.Markdown()
+	// The ordered parent "1. " is 3 columns wide; the nested item must indent to
+	// it (>= 3 spaces) so CommonMark reads it as nested.
+	if !strings.Contains(md, "\n   - inner") {
+		t.Errorf("nested list not indented to the parent marker:\n%q", md)
+	}
+}
+
+func TestHTMLListItemInlineWrappedImage(t *testing.T) {
+	src := `<html><body><ul><li>outer <a href="x"><img src="x.png" alt="pic"></a></li></ul></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	figs := 0
+	for _, b := range doc.Blocks {
+		if b.Kind == BlockFigure && b.ID == "pic" {
+			figs++
+		}
+	}
+	if figs != 1 {
+		t.Errorf("inline-wrapped image in a list item lost (figs=%d): %+v", figs, doc.Blocks)
+	}
+}

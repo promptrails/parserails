@@ -174,3 +174,33 @@ func TestEPUBExtractionRespectsByteBudget(t *testing.T) {
 		t.Errorf("EPUB text not bounded by the budget: %d bytes", len(node.Text))
 	}
 }
+
+func TestEPUBBudgetExhaustedAndTruncation(t *testing.T) {
+	big := "<html><body><p>" + strings.Repeat("word ", 5000) + "</p></body></html>"
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	wr := func(n, b string) { w, _ := zw.Create(n); _, _ = w.Write([]byte(b)) }
+	wr("mimetype", "application/epub+zip")
+	wr("META-INF/container.xml", `<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="c.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`)
+	wr("c.opf", `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="c1" href="big.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>`)
+	wr("big.xhtml", big)
+	_ = zw.Close()
+
+	p, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	// Budget smaller than the decompressed chapter: truncated, and reported.
+	node, err := p.Extract(context.Background(), buf.Bytes(), ExtractOptions{MaxBytes: 2048})
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	if node.Err == nil {
+		t.Error("a truncated EPUB should report an error, not silent success")
+	}
+	if len(node.Text) > 4096 {
+		t.Errorf("EPUB text not bounded: %d bytes", len(node.Text))
+	}
+}

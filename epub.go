@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"fmt"
+	"io"
 	"net/url"
 	"path"
 	"strings"
@@ -16,13 +17,15 @@ import (
 // order. Each content document is parsed with the same HTML reader, so the
 // result has the usual Blocks/Markdown/Text plus metadata from the OPF.
 func ReadEPUBDocument(data []byte) (*OfficeDocument, error) {
-	return readEPUB(data, 0)
+	return readEPUB(data, -1)
 }
 
 // readEPUB reads an EPUB, bounding the total decompressed content to maxBytes
-// (0 = unbounded). The bound guards against a small EPUB whose spine
+// (negative = unbounded). The bound guards against a small EPUB whose spine
 // decompresses to far more than its file size, which matters when it is read
-// inside Extract's byte budget.
+// inside Extract's byte budget. When content is dropped because the bound was
+// reached, it returns the partial document together with errLimitReached, so a
+// caller can tell a truncated book from a complete one.
 func readEPUB(data []byte, maxBytes int64) (*OfficeDocument, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -52,21 +55,26 @@ func readEPUB(data []byte, maxBytes int64) (*OfficeDocument, error) {
 
 	var blocks []Block
 	var read int64
+	truncated := false
 	for _, ref := range pkg.Spine.ItemRefs {
 		it, ok := href[ref.IDRef]
 		if !ok || !isXHTMLMedia(it.MediaType) {
 			continue
 		}
-		limit := int64(-1) // unbounded
-		if maxBytes > 0 {
+		cap := int64(-1) // unbounded
+		if maxBytes >= 0 {
 			if read >= maxBytes {
+				truncated = true // spine content remains but the budget is spent
 				break
 			}
-			limit = maxBytes - read
+			cap = maxBytes - read
 		}
-		content, err := zipEntryLimited(zr, resolveHref(opfDir, it.Href), limit)
+		content, cut, err := readEntryCapped(zr, resolveHref(opfDir, it.Href), cap)
 		if err != nil {
 			continue
+		}
+		if cut {
+			truncated = true
 		}
 		read += int64(len(content))
 		bl, err := htmlDocBlocks(content)
@@ -74,12 +82,40 @@ func readEPUB(data []byte, maxBytes int64) (*OfficeDocument, error) {
 			continue
 		}
 		blocks = append(blocks, bl...)
-		if maxBytes > 0 && read >= maxBytes {
-			break
-		}
 	}
 
-	return &OfficeDocument{Format: FormatEPUB, Blocks: blocks, Metadata: pkg.metadata()}, nil
+	doc := &OfficeDocument{Format: FormatEPUB, Blocks: blocks, Metadata: pkg.metadata()}
+	if truncated {
+		return doc, fmt.Errorf("%w: EPUB content exceeded the byte budget", errLimitReached)
+	}
+	return doc, nil
+}
+
+// readEntryCapped reads a zip entry, decompressing at most cap bytes (negative
+// = maxChildBytes). It reports whether the entry was cut short by the cap.
+func readEntryCapped(zr *zip.Reader, name string, cap int64) (data []byte, truncated bool, err error) {
+	if cap < 0 {
+		cap = maxChildBytes
+	}
+	for _, f := range zr.File {
+		if f.Name != name {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return nil, false, err
+		}
+		defer func() { _ = rc.Close() }()
+		data, err = io.ReadAll(io.LimitReader(rc, cap+1))
+		if err != nil {
+			return nil, false, err
+		}
+		if int64(len(data)) > cap {
+			return data[:cap], true, nil
+		}
+		return data, false, nil
+	}
+	return nil, false, fmt.Errorf("parserails: %s missing from package", name)
 }
 
 type opfItem struct {

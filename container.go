@@ -407,12 +407,16 @@ func (w *walker) read(ctx context.Context, node *Node, data []byte) {
 	case node.Format == FormatEPUB:
 		// Bound the spine's decompression to the walk's remaining budget: an
 		// EPUB is a ZIP and can expand to far more than its file size.
-		doc, err := readEPUB(data, w.remaining)
-		if err != nil {
-			node.Err = err
+		if w.remaining <= 0 {
+			node.Err = fmt.Errorf("%w: unpacked size limit reached", errLimitReached)
 			return
 		}
-		node.Text = doc.Text()
+		doc, err := readEPUB(data, w.remaining)
+		if doc != nil {
+			node.Text = doc.Text()
+			w.remaining -= int64(len(node.Text)) // charge the decompressed text
+		}
+		node.Err = err
 	case node.Format == FormatHTML, node.Format == FormatCSV:
 		doc, err := ReadDocument(data, node.Format)
 		if err != nil {

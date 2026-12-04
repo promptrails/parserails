@@ -11,13 +11,51 @@ import (
 )
 
 // parseHTML decodes the document from its declared charset (html.Parse needs
-// UTF-8 and does not do this itself) and parses it.
+// UTF-8 and does not do this itself) and parses it. An XHTML document's XML
+// declaration wins over the HTML charset heuristic, which otherwise defaults an
+// ASCII-headed UTF-8 XHTML page to Windows-1252 and corrupts its text.
 func parseHTML(data []byte) (*html.Node, error) {
+	if enc, isXML := xmlEncoding(data); isXML {
+		if enc == "" || strings.EqualFold(enc, "utf-8") {
+			return html.Parse(bytes.NewReader(data)) // XML default is UTF-8
+		}
+		if r, err := charset.NewReaderLabel(enc, bytes.NewReader(data)); err == nil {
+			return html.Parse(r)
+		}
+	}
 	r, err := charset.NewReader(bytes.NewReader(data), "")
 	if err != nil {
 		r = bytes.NewReader(data) // undetectable charset: parse the bytes as-is
 	}
 	return html.Parse(r)
+}
+
+// xmlEncoding reads the encoding from a leading <?xml ...?> declaration. The
+// second return is true when the document has such a declaration (it is XHTML);
+// a declaration with no encoding means UTF-8.
+func xmlEncoding(data []byte) (string, bool) {
+	head := data
+	if len(head) > 256 {
+		head = head[:256]
+	}
+	head = bytes.TrimPrefix(head, []byte{0xEF, 0xBB, 0xBF}) // UTF-8 BOM
+	s := strings.TrimLeft(string(head), " \t\r\n")
+	if !strings.HasPrefix(s, "<?xml") {
+		return "", false
+	}
+	decl := s
+	if i := strings.Index(decl, "?>"); i >= 0 {
+		decl = decl[:i]
+	}
+	if i := strings.Index(decl, "encoding="); i >= 0 {
+		rest := decl[i+len("encoding="):]
+		if len(rest) > 1 && (rest[0] == '"' || rest[0] == '\'') {
+			if j := strings.IndexByte(rest[1:], rest[0]); j >= 0 {
+				return rest[1 : 1+j], true
+			}
+		}
+	}
+	return "", true
 }
 
 // HTMLOptions tunes HTML reading.
@@ -223,6 +261,7 @@ func (w htmlWalker) scanListItem(li *html.Node) (text string, figures []Block, n
 				b.WriteByte(' ')
 			case isInlineElement(c.DataAtom):
 				b.WriteString(w.gatherInlineNode(c))
+				collectFigures(c, &figures) // e.g. <a><img></a>
 			default:
 				// A block container inside the item: keep a boundary and descend
 				// to find its text, figures and any nested lists.
@@ -311,6 +350,22 @@ func (w htmlWalker) emitFigures(n *html.Node, blocks *[]Block) {
 		}
 	}
 	walk(n)
+}
+
+// collectFigures appends a figure for each <img> descendant of n to figs.
+func collectFigures(n *html.Node, figs *[]Block) {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type != html.ElementNode {
+			continue
+		}
+		if c.DataAtom == atom.Img {
+			if fig, ok := imgFigure(c); ok {
+				*figs = append(*figs, fig)
+			}
+			continue
+		}
+		collectFigures(c, figs)
+	}
 }
 
 // imgFigure makes a figure block from an <img>, using its alt text as the id
