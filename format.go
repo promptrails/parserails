@@ -192,6 +192,15 @@ func looksLikeHTML(data []byte) bool {
 		head = head[:sniffLimit]
 	}
 	head = bytes.TrimLeft(head, " \t\r\n\xef\xbb\xbf")
+	// Skip leading HTML comments before the doctype/root element: a valid page
+	// may open with a licence banner or a conditional comment.
+	for bytes.HasPrefix(head, []byte("<!--")) {
+		end := bytes.Index(head, []byte("-->"))
+		if end < 0 {
+			break // unterminated comment: fall through to the markers below
+		}
+		head = bytes.TrimLeft(head[end+3:], " \t\r\n")
+	}
 	lower := bytes.ToLower(head)
 	return bytes.HasPrefix(lower, []byte("<!doctype html")) || bytes.HasPrefix(lower, []byte("<html"))
 }

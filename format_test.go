@@ -86,6 +86,20 @@ func TestSniffAcceptsLeadingJunkBeforeThePDFHeader(t *testing.T) {
 	}
 }
 
+func TestSniffHTMLAfterLeadingComment(t *testing.T) {
+	// A page that opens with a licence banner or conditional comment before its
+	// doctype must still sniff as HTML (matters for extensionless URLs, whose
+	// content is all the detector has).
+	data := []byte("<!-- generated 2026 -->\n<!doctype html><html><body><p>hi</p></body></html>")
+	if got := Sniff(data); got != FormatHTML {
+		t.Errorf("Sniff = %s, want html", got)
+	}
+	// An unterminated comment must not hang or misdetect.
+	if got := Sniff([]byte("<!-- never closed <html>")); got == FormatHTML {
+		t.Errorf("unterminated comment should not sniff as html: %s", got)
+	}
+}
+
 func TestDetectPrefersContentOverExtension(t *testing.T) {
 	// A DOCX that someone named .pdf — the bytes decide.
 	if got := Detect("invoice.pdf", ooxmlZip("word/document.xml")); got != FormatDOCX {

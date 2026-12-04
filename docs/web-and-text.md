@@ -88,3 +88,28 @@ parserails parse                   data.csv
 [`Detect`/`Sniff`](formats.md) recognize them as `FormatHTML`, `FormatEPUB`,
 `FormatCSV` and `FormatText`, and `Extract` reads them inside archives and
 e-mail attachments.
+
+## Known limitations
+
+The native HTML/EPUB/CSV readers cover the common shapes a RAG pipeline meets.
+A few edge cases are handled approximately — none loses content, but the result
+can differ from a full HTML5/spec-perfect parse:
+
+- **Text after a nested list.** In `<li>…text…<ul>…</ul>…more text…</li>`, the
+  item's text is emitted before its nested list, so trailing text after a
+  sub-list is reordered ahead of it. All content is kept; only the order of that
+  trailing fragment changes.
+- **`rowspan="0"`.** The HTML rule "span the rest of the row group" is not
+  implemented; a `rowspan="0"` cell is treated as `rowspan="1"`.
+- **Ambiguous CSV/TSV delimiter.** The delimiter is sniffed from the first
+  record. When a line has an equal number of commas and tabs (e.g. a quoted
+  `"Last, First"` beside a tab), comma wins. Name the file `.tsv`, or feed the
+  bytes to `ReadDelimitedDocument` after choosing, when the content is genuinely
+  ambiguous.
+- **Extensionless CSV from a URL.** CSV has no reliable magic bytes, so an
+  extensionless URL serving CSV is read as plain text. Give the URL a `.csv`
+  path, or pipe the download to `parserails parse -` with a known name.
+- **XHTML without an XML declaration.** A standalone `.xhtml` file with no
+  `<?xml …?>` declaration and a long ASCII head is sniffed as HTML and may fall
+  back to the HTML locale encoding. XHTML inside EPUB is read with the UTF-8
+  default and is unaffected.
