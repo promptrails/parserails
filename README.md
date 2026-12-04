@@ -53,6 +53,10 @@ before you pay for it.
 | `ExtractText` whole-page text fast path | PDFium | ✅ |
 | Markdown output (headings, tables, lists, figures) | — | ✅ |
 | Layout blocks as data (`Blocks`) | — | ✅ |
+| Structure-aware chunking for RAG (`Chunk`) | — | ✅ |
+| HTML / XHTML parsing (`ReadHTMLDocument`) | `x/net/html` | ✅ |
+| EPUB (`ReadEPUBDocument`), CSV/TSV, plain text | — | ✅ |
+| Document metadata (title, author, dates, …) | PDFium / OOXML / HTML | ✅ |
 | Native cgo backend (`-tags parserails_cgo`) | libpdfium | ✅ |
 
 ## Choose the right entry point
@@ -63,6 +67,9 @@ before you pay for it.
 | PDF text layer only, without OCR | `ExtractText`, `ExtractTextData` | — |
 | Headings, tables and lists | `Document.Markdown`, `Document.Blocks` | `parse --format markdown` |
 | DOCX/XLSX/PPTX structure without LibreOffice | `ReadOfficeDocument` | `parse --native-office --format markdown` |
+| HTML / EPUB / CSV / plain text structure | `ReadHTMLDocument`, `ReadEPUBDocument`, `ReadDelimitedDocument`, `ReadTextDocument` | — |
+| Split a parsed document into RAG chunks | `Document.Chunk` / `ChunkBlocks` | — |
+| Title, author, dates and other metadata | `Document.Metadata` / `OfficeDocument.Metadata` | — |
 | Archives, emails and embedded attachments | `Extract`, `ExtractFile` | `extract` |
 | Independent files in a batch | `ParseFiles` | `batch` |
 | OCR candidates and page screenshots | `Inspect`, `RenderPage` | `is-complex`, `render` |
