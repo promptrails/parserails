@@ -13,6 +13,10 @@ import (
 // .tsv work without being told which. The first record becomes the table
 // header.
 func ReadDelimitedDocument(data []byte) (*OfficeDocument, error) {
+	// A UTF-8 BOM (common in Excel exports) sits before the first field's
+	// opening quote, so encoding/csv would read "A, B",C as two header columns;
+	// strip it before detecting the delimiter and reading.
+	data, _ = stripUTF8BOM(data)
 	r := csv.NewReader(bytes.NewReader(data))
 	r.Comma = detectDelimiter(data)
 	r.FieldsPerRecord = -1 // allow ragged rows

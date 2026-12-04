@@ -429,8 +429,13 @@ func (w *walker) read(ctx context.Context, node *Node, data []byte) {
 			doc, read, err := readEPUB(data, budget)
 			return epubResult{doc: doc, read: read}, err
 		})
-		if err == nil {
-			w.remaining += budget - res.read // refund the unused part of a completed read
+		// A read that ran to completion — even one that returned an error, such
+		// as a missing container.xml — reports the bytes it actually used, so
+		// refund the rest. Only a worker abandoned on timeout/cancel keeps the
+		// whole reservation, since it may still be decompressing up to budget.
+		if !errors.Is(err, errTimedOut) && !errors.Is(err, context.Canceled) &&
+			!errors.Is(err, context.DeadlineExceeded) {
+			w.remaining += budget - res.read
 		}
 		if res.doc != nil {
 			node.Text = res.doc.Text()

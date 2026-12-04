@@ -2,6 +2,7 @@ package parserails
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -9,6 +10,12 @@ import (
 // defaultAcquireTimeout is how long a call waits for a free PDFium instance
 // before giving up.
 const defaultAcquireTimeout = 30 * time.Second
+
+// errTimedOut marks a result abandoned because its deadline passed while the
+// worker may still be running. A caller that reserved a resource up front uses
+// it (with the context errors) to tell an abandoned operation from one that
+// ran to completion and merely returned an error.
+var errTimedOut = errors.New("parserails: document timed out")
 
 // bounded runs one document operation under the earlier of the parser's
 // timeout and the caller's own deadline.
@@ -78,7 +85,7 @@ func awaitBounded[T any](ctx, inner context.Context, done <-chan boundedResult[T
 		if err := ctx.Err(); err != nil {
 			return zero, err
 		}
-		return zero, fmt.Errorf("parserails: document timed out after %s", timeout)
+		return zero, fmt.Errorf("%w after %s", errTimedOut, timeout)
 	}
 }
 

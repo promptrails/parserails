@@ -490,6 +490,49 @@ func TestMarkdownFigureBetweenListItemsKeepsIndent(t *testing.T) {
 	}
 }
 
+func TestHTMLBOMConsumedHeadPreserved(t *testing.T) {
+	// A UTF-8 BOM (as prepended by the CLI when it transcodes a page) must be
+	// consumed, not parsed as body text: the head stays the head (title/author
+	// metadata survive) and no U+FEFF leaks into the content.
+	data := append([]byte{0xEF, 0xBB, 0xBF}, []byte(
+		`<html lang="en"><head><title>My Page</title>`+
+			`<meta name="author" content="Ada"></head>`+
+			`<body><article><h1>Heading</h1><p>café résumé</p></article></body></html>`)...)
+	doc, err := ReadHTMLDocument(data, HTMLOptions{FullDocument: true})
+	if err != nil {
+		t.Fatalf("ReadHTMLDocument: %v", err)
+	}
+	if doc.Metadata.Title != "My Page" || doc.Metadata.Author != "Ada" {
+		t.Errorf("head metadata lost to a mis-parsed BOM: %+v", doc.Metadata)
+	}
+	txt := doc.Text()
+	if !strings.Contains(txt, "café résumé") {
+		t.Errorf("content corrupted: %q", txt)
+	}
+	if strings.Contains(txt, string([]byte{0xEF, 0xBB, 0xBF})) {
+		t.Errorf("BOM leaked into text: %q", txt)
+	}
+}
+
+func TestXHTMLBOMWinsOverXMLDeclaration(t *testing.T) {
+	// A BOM-pinned XHTML chapter that still declares iso-8859-1 in its XML
+	// declaration must be read as UTF-8 (BOM wins), not decoded a second time.
+	data := append([]byte{0xEF, 0xBB, 0xBF}, []byte(
+		`<?xml version="1.0" encoding="iso-8859-1"?>`+
+			`<html><body><p>café</p></body></html>`)...)
+	blocks, err := htmlDocBlocks(data)
+	if err != nil {
+		t.Fatalf("htmlDocBlocks: %v", err)
+	}
+	var joined string
+	for _, b := range blocks {
+		joined += b.Text
+	}
+	if !strings.Contains(joined, "café") {
+		t.Errorf("XHTML double-decoded: %q", joined)
+	}
+}
+
 func TestMarkdownSiblingDepthConsistentAtChunkStart(t *testing.T) {
 	// A chunk can begin part-way into a nested list, its Indent:0 parent having
 	// been emitted in an earlier chunk. Two Indent:1 siblings must render at the

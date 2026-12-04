@@ -329,3 +329,22 @@ func TestReadEntryCappedReturnsPartialOnError(t *testing.T) {
 		t.Errorf("partial data not returned on error: got %d bytes, want %d", len(data), len(content))
 	}
 }
+
+// TestCSVWithUTF8BOMAndQuotedFirstField guards the CSV reader against a leading
+// UTF-8 BOM (common in Excel exports): without stripping it, encoding/csv sees
+// the BOM before the opening quote and splits the first field, shifting every
+// column.
+func TestCSVWithUTF8BOMAndQuotedFirstField(t *testing.T) {
+	data := append([]byte{0xEF, 0xBB, 0xBF}, []byte("\"Last, First\",Age\n\"Smith, Alice\",42\n")...)
+	doc, err := ReadDelimitedDocument(data)
+	if err != nil {
+		t.Fatalf("ReadDelimitedDocument: %v", err)
+	}
+	tbl := doc.Blocks[0]
+	if len(tbl.Header) != 2 || tbl.Header[0].Text != "Last, First" || tbl.Header[1].Text != "Age" {
+		t.Errorf("header misaligned by BOM: %+v", tbl.Header)
+	}
+	if len(tbl.Rows) != 1 || len(tbl.Rows[0]) != 2 || tbl.Rows[0][0].Text != "Smith, Alice" || tbl.Rows[0][1].Text != "42" {
+		t.Errorf("row misaligned by BOM: %+v", tbl.Rows)
+	}
+}

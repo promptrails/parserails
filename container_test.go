@@ -748,3 +748,57 @@ func treeSummary(n *Node) string {
 	walk(n, 0)
 	return b.String()
 }
+
+// malformedEPUB is a ZIP that sniffs as an EPUB (it carries the epub mimetype)
+// but is missing META-INF/container.xml, so readEPUB fails after reading almost
+// nothing — a "completed with error" result, not a timeout.
+func malformedEPUB(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("mimetype")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("application/epub+zip")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// TestExtractMalformedEPUBDoesNotStarveSibling pins the budget-refund fix: a
+// malformed EPUB that completes with an error must refund its reserved budget
+// so a following valid EPUB in the same archive is still read.
+func TestExtractMalformedEPUBDoesNotStarveSibling(t *testing.T) {
+	p := newTestParser(t)
+
+	// Outer ZIP with the bad EPUB first, then the good one (explicit order).
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name string, body []byte) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("1-bad.epub", malformedEPUB(t))
+	add("2-good.epub", buildEPUB(t))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	node, err := p.Extract(context.Background(), buf.Bytes(),
+		ExtractOptions{MaxBytes: 8 << 20, ReadOptions: ReadOptions{Name: "bundle.zip"}})
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	if all := node.AllText(); !strings.Contains(all, "Chapter One") {
+		t.Errorf("valid EPUB was starved by the malformed one's reservation:\n%s", all)
+	}
+}

@@ -16,6 +16,13 @@ import (
 // declaration wins over the HTML charset heuristic, which otherwise defaults an
 // ASCII-headed UTF-8 XHTML page to Windows-1252 and corrupts its text.
 func parseHTML(data []byte) (*html.Node, error) {
+	// A UTF-8 BOM is authoritative: consume it and parse as UTF-8, ignoring any
+	// in-document <meta charset>/<?xml encoding?> (which an upstream transcoder
+	// may have left stale after pinning the bytes with a BOM). Left in place the
+	// BOM would reach html.Parse as body text and displace the head.
+	if rest, ok := stripUTF8BOM(data); ok {
+		return html.Parse(bytes.NewReader(rest))
+	}
 	if enc, isXML := xmlEncoding(data); isXML {
 		if enc == "" || strings.EqualFold(enc, "utf-8") {
 			return html.Parse(bytes.NewReader(data)) // XML default is UTF-8
@@ -31,6 +38,17 @@ func parseHTML(data []byte) (*html.Node, error) {
 	return html.Parse(r)
 }
 
+// bomUTF8 is the UTF-8 byte-order mark.
+var bomUTF8 = []byte{0xEF, 0xBB, 0xBF}
+
+// stripUTF8BOM removes a leading UTF-8 BOM, reporting whether one was present.
+func stripUTF8BOM(data []byte) ([]byte, bool) {
+	if bytes.HasPrefix(data, bomUTF8) {
+		return data[len(bomUTF8):], true
+	}
+	return data, false
+}
+
 // xmlEncoding reads the encoding from a leading <?xml ...?> declaration. The
 // second return is true when the document has such a declaration (it is XHTML);
 // a declaration with no encoding means UTF-8.
@@ -39,7 +57,7 @@ func xmlEncoding(data []byte) (string, bool) {
 	if len(head) > 256 {
 		head = head[:256]
 	}
-	head = bytes.TrimPrefix(head, []byte{0xEF, 0xBB, 0xBF}) // UTF-8 BOM
+	head = bytes.TrimPrefix(head, bomUTF8) // UTF-8 BOM
 	s := strings.TrimLeft(string(head), " \t\r\n")
 	if !strings.HasPrefix(s, "<?xml") {
 		return "", false
@@ -106,6 +124,11 @@ func ReadHTMLDocument(data []byte, opts ...HTMLOptions) (*OfficeDocument, error)
 // BOM but does not fall back to Windows-1252, which would corrupt a UTF-8
 // chapter with a long ASCII head.
 func parseXHTML(data []byte) (*html.Node, error) {
+	// A UTF-8 BOM wins over any XML encoding declaration: consume it and parse
+	// as UTF-8, so a transcoded chapter is not decoded a second time.
+	if rest, ok := stripUTF8BOM(data); ok {
+		return html.Parse(bytes.NewReader(rest))
+	}
 	if enc, isXML := xmlEncoding(data); isXML && enc != "" && !strings.EqualFold(enc, "utf-8") {
 		if r, err := charset.NewReaderLabel(enc, bytes.NewReader(data)); err == nil {
 			return html.Parse(r)
