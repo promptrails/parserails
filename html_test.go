@@ -307,3 +307,15 @@ func TestHTMLListItemInlineWrappedImage(t *testing.T) {
 		t.Errorf("inline-wrapped image in a list item lost (figs=%d): %+v", figs, doc.Blocks)
 	}
 }
+
+func TestHTMLInlineBoilerplateStripped(t *testing.T) {
+	src := `<html><body><article><p>` + strings.Repeat("real body text. ", 20) + `Main text <span class="share">Share on Facebook</span><template>hidden template</template></p></article></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src))
+	txt := doc.Text()
+	if strings.Contains(txt, "Share on Facebook") || strings.Contains(txt, "hidden template") {
+		t.Errorf("inline boilerplate not stripped: %q", txt)
+	}
+	if !strings.Contains(txt, "Main text") {
+		t.Errorf("real text lost: %q", txt)
+	}
+}

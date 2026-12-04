@@ -50,19 +50,26 @@ func detectDelimiter(data []byte) rune {
 	}
 	var commas, tabs int
 	inQuote := false
+	started := false // seen content on the current logical line
 	for i := 0; i < len(data); i++ {
 		switch c := data[i]; {
 		case c == '"':
-			inQuote = !inQuote
+			inQuote, started = !inQuote, true
 		case inQuote:
-			// delimiters (and newlines) inside a quoted field don't count
+			started = true // delimiters/newlines inside a quoted field don't count
 		case c == '\n':
-			// Decide from the first record only, like the header row.
-			return pick(commas, tabs)
+			if started {
+				return pick(commas, tabs) // first non-empty record decides
+			}
+			commas, tabs = 0, 0 // blank line: the reader skips it, so do we
 		case c == ',':
-			commas++
+			commas, started = commas+1, true
 		case c == '\t':
-			tabs++
+			tabs, started = tabs+1, true
+		case c == ' ' || c == '\r':
+			// leading/trailing whitespace is not content
+		default:
+			started = true
 		}
 	}
 	return pick(commas, tabs)

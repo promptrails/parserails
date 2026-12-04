@@ -14,15 +14,28 @@ func ReadTextDocument(data []byte) *OfficeDocument {
 	return &OfficeDocument{Format: FormatText, Blocks: blocks}
 }
 
-// splitParagraphs splits text on blank lines and collapses interior whitespace,
-// so a hard-wrapped paragraph becomes one block.
+// splitParagraphs splits text on blank lines — including lines that are only
+// whitespace — and collapses interior whitespace, so a hard-wrapped paragraph
+// becomes one block.
 func splitParagraphs(text string) []string {
-	text = strings.ReplaceAll(text, "\r\n", "\n")
 	var out []string
-	for _, para := range strings.Split(text, "\n\n") {
-		if p := strings.Join(strings.Fields(para), " "); p != "" {
+	var cur []string
+	flush := func() {
+		if len(cur) == 0 {
+			return
+		}
+		if p := strings.Join(strings.Fields(strings.Join(cur, " ")), " "); p != "" {
 			out = append(out, p)
 		}
+		cur = nil
 	}
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(line) == "" {
+			flush()
+		} else {
+			cur = append(cur, line)
+		}
+	}
+	flush()
 	return out
 }

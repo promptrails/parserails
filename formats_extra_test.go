@@ -204,3 +204,57 @@ func TestEPUBBudgetExhaustedAndTruncation(t *testing.T) {
 		t.Errorf("EPUB text not bounded: %d bytes", len(node.Text))
 	}
 }
+
+func TestCSVLeadingBlankLine(t *testing.T) {
+	doc, err := ReadDelimitedDocument([]byte("\nname\tage\nAda\t36\n"))
+	if err != nil {
+		t.Fatalf("ReadDelimitedDocument: %v", err)
+	}
+	if len(doc.Blocks[0].Header) != 2 {
+		t.Errorf("leading blank line broke tab detection: %+v", doc.Blocks[0].Header)
+	}
+}
+
+func TestPlainTextWhitespaceSeparator(t *testing.T) {
+	doc := ReadTextDocument([]byte("First\n \nSecond"))
+	if len(doc.Blocks) != 2 {
+		t.Errorf("whitespace-only separator line should split paragraphs, got %d: %+v", len(doc.Blocks), doc.Blocks)
+	}
+}
+
+func TestEPUBChapterUTF8WithoutXMLDeclaration(t *testing.T) {
+	pad := strings.Repeat("ascii word ", 100)
+	chapter := "<html><body><p>" + pad + "café</p></body></html>" // UTF-8, no <?xml?>
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	wr := func(n, b string) { w, _ := zw.Create(n); _, _ = w.Write([]byte(b)) }
+	wr("mimetype", "application/epub+zip")
+	wr("META-INF/container.xml", `<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="c.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`)
+	wr("c.opf", `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="c1" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>`)
+	wr("c.xhtml", chapter)
+	_ = zw.Close()
+
+	doc, err := ReadEPUBDocument(buf.Bytes())
+	if err != nil {
+		t.Fatalf("ReadEPUBDocument: %v", err)
+	}
+	if !strings.Contains(doc.Text(), "café") {
+		t.Errorf("EPUB XHTML UTF-8 corrupted: %q", doc.Text())
+	}
+}
+
+func TestEPUBMissingChapterReported(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	wr := func(n, b string) { w, _ := zw.Create(n); _, _ = w.Write([]byte(b)) }
+	wr("mimetype", "application/epub+zip")
+	wr("META-INF/container.xml", `<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="c.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`)
+	// Manifest references missing.xhtml, which is not in the archive.
+	wr("c.opf", `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="c1" href="missing.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>`)
+	_ = zw.Close()
+
+	_, err := ReadEPUBDocument(buf.Bytes())
+	if err == nil {
+		t.Error("a missing spine chapter should be reported, not silently dropped")
+	}
+}

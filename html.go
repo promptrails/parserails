@@ -100,11 +100,29 @@ func ReadHTMLDocument(data []byte, opts ...HTMLOptions) (*OfficeDocument, error)
 	return &OfficeDocument{Format: FormatHTML, Blocks: blocks, Metadata: meta}, nil
 }
 
+// parseXHTML parses an XHTML document, whose default encoding is UTF-8 (unlike
+// HTML's locale heuristic). It honors an XML encoding declaration and a UTF-16
+// BOM but does not fall back to Windows-1252, which would corrupt a UTF-8
+// chapter with a long ASCII head.
+func parseXHTML(data []byte) (*html.Node, error) {
+	if enc, isXML := xmlEncoding(data); isXML && enc != "" && !strings.EqualFold(enc, "utf-8") {
+		if r, err := charset.NewReaderLabel(enc, bytes.NewReader(data)); err == nil {
+			return html.Parse(r)
+		}
+	}
+	if len(data) >= 2 && ((data[0] == 0xFE && data[1] == 0xFF) || (data[0] == 0xFF && data[1] == 0xFE)) {
+		if r, err := charset.NewReader(bytes.NewReader(data), ""); err == nil {
+			return html.Parse(r)
+		}
+	}
+	return html.Parse(bytes.NewReader(data)) // UTF-8
+}
+
 // htmlDocBlocks parses one HTML/XHTML document into blocks (full content, no
 // boilerplate stripping). It is what the EPUB reader uses for each content
-// document, whose markup is already clean.
+// document, whose markup is already clean and UTF-8 by default.
 func htmlDocBlocks(data []byte) ([]Block, error) {
-	root, err := parseHTML(data)
+	root, err := parseXHTML(data)
 	if err != nil {
 		return nil, fmt.Errorf("parserails: parse html: %w", err)
 	}
@@ -261,7 +279,7 @@ func (w htmlWalker) scanListItem(li *html.Node) (text string, figures []Block, n
 				b.WriteByte(' ')
 			case isInlineElement(c.DataAtom):
 				b.WriteString(w.gatherInlineNode(c))
-				collectFigures(c, &figures) // e.g. <a><img></a>
+				w.emitFigures(c, &figures) // e.g. <a><img></a>
 			default:
 				// A block container inside the item: keep a boundary and descend
 				// to find its text, figures and any nested lists.
@@ -337,7 +355,7 @@ func (w htmlWalker) emitFigures(n *html.Node, blocks *[]Block) {
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			if c.Type != html.ElementNode {
+			if c.Type != html.ElementNode || w.skipElement(c) {
 				continue
 			}
 			if c.DataAtom == atom.Img {
@@ -350,22 +368,6 @@ func (w htmlWalker) emitFigures(n *html.Node, blocks *[]Block) {
 		}
 	}
 	walk(n)
-}
-
-// collectFigures appends a figure for each <img> descendant of n to figs.
-func collectFigures(n *html.Node, figs *[]Block) {
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		if c.Type != html.ElementNode {
-			continue
-		}
-		if c.DataAtom == atom.Img {
-			if fig, ok := imgFigure(c); ok {
-				*figs = append(*figs, fig)
-			}
-			continue
-		}
-		collectFigures(c, figs)
-	}
 }
 
 // imgFigure makes a figure block from an <img>, using its alt text as the id
@@ -399,9 +401,10 @@ func (w htmlWalker) gatherInlineNode(c *html.Node) string {
 	case html.TextNode:
 		return c.Data
 	case html.ElementNode:
+		if w.skipElement(c) {
+			return "" // non-content (script/style/…) or stripped boilerplate
+		}
 		switch c.DataAtom {
-		case atom.Script, atom.Style:
-			return ""
 		case atom.Br:
 			return " "
 		case atom.A:

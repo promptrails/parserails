@@ -383,6 +383,12 @@ func (w *walker) children(ctx context.Context, container Container, node *Node, 
 }
 
 // read fills in a node's own content, recording rather than returning errors.
+// epubResult carries a bounded EPUB read's document and decompressed byte count.
+type epubResult struct {
+	doc  *OfficeDocument
+	read int64
+}
+
 func (w *walker) read(ctx context.Context, node *Node, data []byte) {
 	if w.opt.SkipParse {
 		return
@@ -406,19 +412,25 @@ func (w *walker) read(ctx context.Context, node *Node, data []byte) {
 		node.Text = text
 	case node.Format == FormatEPUB:
 		// Bound the spine's decompression to the walk's remaining budget: an
-		// EPUB is a ZIP and can expand to far more than its file size.
+		// EPUB is a ZIP and can expand to far more than its file size. Run it
+		// under the parser timeout so a slow book can be interrupted.
 		if w.remaining <= 0 {
 			node.Err = fmt.Errorf("%w: unpacked size limit reached", errLimitReached)
 			return
 		}
-		doc, err := readEPUB(data, w.remaining)
-		if doc != nil {
-			node.Text = doc.Text()
-			w.remaining -= int64(len(node.Text)) // charge the decompressed text
+		res, err := bounded(ctx, w.parser, func(context.Context) (epubResult, error) {
+			doc, read, err := readEPUB(data, w.remaining)
+			return epubResult{doc: doc, read: read}, err
+		})
+		w.remaining -= res.read // charge all decompressed bytes, not just text
+		if res.doc != nil {
+			node.Text = res.doc.Text()
 		}
 		node.Err = err
 	case node.Format == FormatHTML, node.Format == FormatCSV:
-		doc, err := ReadDocument(data, node.Format)
+		doc, err := bounded(ctx, w.parser, func(context.Context) (*OfficeDocument, error) {
+			return ReadDocument(data, node.Format)
+		})
 		if err != nil {
 			node.Err = err
 			return
