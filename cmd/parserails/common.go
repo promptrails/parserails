@@ -1,9 +1,12 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -71,19 +74,80 @@ func (c *commonFlags) options(extra ...parserails.Option) ([]parserails.Option, 
 // readInput reads a file, or standard input when the path is "-", so a
 // document can be piped in: curl … | parserails parse -
 func readInput(path string) ([]byte, error) {
-	if path == "-" {
+	switch {
+	case path == "-":
 		return io.ReadAll(os.Stdin)
+	case isURL(path):
+		return fetchURL(path)
+	default:
+		// #nosec G304 -- path is what the operator typed on the command line.
+		return os.ReadFile(path)
 	}
-	// #nosec G304 -- path is what the operator typed on the command line.
-	return os.ReadFile(path)
 }
 
-// inputName is the name a piped document is given for format detection.
+// inputName is the name a document is given for format detection. For a URL it
+// is the URL's path, so the extension can hint the format.
 func inputName(path string) string {
-	if path == "-" {
+	switch {
+	case path == "-":
 		return ""
+	case isURL(path):
+		if u, err := url.Parse(path); err == nil {
+			return u.Path
+		}
+		return ""
+	default:
+		return path
 	}
-	return path
+}
+
+func isURL(s string) bool {
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
+}
+
+// fetchURL downloads a document over HTTP(S) with a timeout, a redirect cap and
+// a download-size cap. It sends only a generic User-Agent — no identifying
+// information — and refuses non-2xx responses. It is a CLI convenience; the
+// library itself never makes network requests.
+func fetchURL(rawURL string) ([]byte, error) {
+	const (
+		timeout     = 30 * time.Second
+		maxRedirect = 10
+		maxDownload = 64 << 20 // 64 MiB
+	)
+	client := &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+			if len(via) >= maxRedirect {
+				return errors.New("too many redirects")
+			}
+			return nil
+		},
+	}
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("parserails: fetch %s: %w", rawURL, err)
+	}
+	req.Header.Set("User-Agent", "parserails (+https://github.com/promptrails/parserails)")
+	req.Header.Set("Accept", "*/*")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("parserails: fetch %s: %w", rawURL, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, fmt.Errorf("parserails: fetch %s: HTTP %d", rawURL, resp.StatusCode)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDownload+1))
+	if err != nil {
+		return nil, fmt.Errorf("parserails: fetch %s: %w", rawURL, err)
+	}
+	if len(data) > maxDownload {
+		return nil, fmt.Errorf("parserails: %s is larger than the %d-byte download limit", rawURL, maxDownload)
+	}
+	return data, nil
 }
 
 // oneFileArg checks that exactly one input was given.

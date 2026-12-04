@@ -102,6 +102,7 @@ parserails extract    bundle.zip                 # everything inside a file
 parserails is-complex scan.pdf                   # which pages need OCR?
 parserails render     --dpi 150 doc.pdf          # page 0 → doc-p0.png
 
+parserails parse      https://example.com/article # fetch a URL, then parse
 curl -sL https://example.com/report.pdf | parserails parse -
 ```
 

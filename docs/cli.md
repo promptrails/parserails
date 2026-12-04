@@ -54,7 +54,25 @@ parserails parse --pages 1-5,10 long.pdf          # only these pages
 parserails parse --granularity line notes.pdf     # line-level boxes (faster)
 parserails parse --ocr tesseract scan.pdf         # OCR scanned pages
 parserails parse report.docx                      # office doc via LibreOffice
+parserails parse --format markdown page.html      # web page, boilerplate stripped
+parserails parse --format json book.epub          # e-book blocks + metadata
+parserails parse data.csv                         # CSV/TSV as a table
+parserails parse notes.txt                        # plain text
+parserails parse https://example.com/article      # fetch a URL, then parse
+parserails parse - < report.pdf                   # read from stdin
 ```
+
+An argument beginning with `http://` or `https://` is downloaded and parsed —
+handy for web pages, which are read as HTML with their main content extracted.
+The download has a 30s timeout, a redirect cap and a 64 MiB size limit, and
+sends only a generic `User-Agent`. (The library itself never makes network
+requests; this is a CLI convenience.)
+
+HTML, EPUB, CSV/TSV and plain text are read [natively](web-and-text.md) — no
+LibreOffice, no page geometry — so `--pages`, `--max-pages` and `--granularity`
+do not apply to them, and `--format json` emits their block structure and
+metadata rather than word boxes. An HTML page has its main content extracted
+and its navigation/sidebar/footer stripped by default.
 
 | Flag | Default | Description |
 |------|---------|-------------|
