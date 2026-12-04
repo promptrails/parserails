@@ -533,6 +533,88 @@ func TestXHTMLBOMWinsOverXMLDeclaration(t *testing.T) {
 	}
 }
 
+func TestHTMLKeepsBodyLevelContentOutsideCandidate(t *testing.T) {
+	// A heading and a closing paragraph as direct body children, with the bulk
+	// in a plain <div>: narrowing to the div would drop the heading and the
+	// conclusion, so the whole body must be kept.
+	src := `<html><body>` +
+		`<h1>The Title</h1>` +
+		`<div><p>` + strings.Repeat("the main body paragraph. ", 8) + `</p></div>` +
+		`<p>And this is the concluding paragraph that matters too.</p>` +
+		`</body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src))
+	txt := doc.Text()
+	if !strings.Contains(txt, "The Title") {
+		t.Errorf("heading dropped: %q", txt)
+	}
+	if !strings.Contains(txt, "concluding paragraph") {
+		t.Errorf("conclusion dropped: %q", txt)
+	}
+}
+
+func TestHTMLBoilerplateMatchesAtTokenBoundary(t *testing.T) {
+	// "navy" must not match "nav"; "comments" (plural) must still be stripped.
+	src := `<html><body><article>` +
+		`<p class="navy">Important report text that should be kept.</p>` +
+		`<div class="comments">user comment spam to drop</div>` +
+		`</article></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src))
+	txt := doc.Text()
+	if !strings.Contains(txt, "Important report text") {
+		t.Errorf(`"navy" wrongly matched "nav": %q`, txt)
+	}
+	if strings.Contains(txt, "comment spam") {
+		t.Errorf(`plural "comments" not stripped: %q`, txt)
+	}
+}
+
+func TestHTMLPreservesPreformatted(t *testing.T) {
+	code := "if ok:\n    run()\nfinish()"
+	src := `<html><body><article><pre>` + code + `</pre><p>after</p></article></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	if !strings.Contains(doc.Text(), code) {
+		t.Errorf("pre whitespace collapsed in text: %q", doc.Text())
+	}
+	md := doc.Markdown()
+	if !strings.Contains(md, "```") || !strings.Contains(md, "    run()") {
+		t.Errorf("pre not fenced with indentation preserved:\n%s", md)
+	}
+}
+
+func TestXHTMLEncodingWithSpacesAroundEquals(t *testing.T) {
+	data := append([]byte(`<?xml version="1.0" encoding = "iso-8859-1"?><html><body><p>caf`), 0xE9)
+	data = append(data, []byte(`</p></body></html>`)...)
+	blocks, err := htmlDocBlocks(data)
+	if err != nil {
+		t.Fatalf("htmlDocBlocks: %v", err)
+	}
+	var joined string
+	for _, b := range blocks {
+		joined += b.Text
+	}
+	if !strings.Contains(joined, "café") {
+		t.Errorf("encoding with spaces around = not honored: %q", joined)
+	}
+}
+
+func TestMarkdownFigureStaysInsideWideMarkerItem(t *testing.T) {
+	// An ordered item numbered 100. (content column 5), its image, then a nested
+	// child: the figure and child must indent to column 5 so the child nests
+	// rather than being read as an indented code block after a terminated list.
+	blocks := []Block{
+		{Kind: BlockListItem, Indent: 0, Ordered: true, Marker: "100.", Text: "Parent"},
+		{Kind: BlockFigure, ID: "x"},
+		{Kind: BlockListItem, Indent: 1, Text: "Child"},
+	}
+	md := renderMarkdown(blocks)
+	if !strings.Contains(md, "     ![](x.png)") {
+		t.Errorf("figure not indented inside the item:\n%s", md)
+	}
+	if !strings.Contains(md, "     - Child") {
+		t.Errorf("nested child not indented under the wide marker:\n%s", md)
+	}
+}
+
 func TestMarkdownSiblingDepthConsistentAtChunkStart(t *testing.T) {
 	// A chunk can begin part-way into a nested list, its Indent:0 parent having
 	// been emitted in an earlier chunk. Two Indent:1 siblings must render at the

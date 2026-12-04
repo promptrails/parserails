@@ -18,6 +18,7 @@ const (
 	BlockListItem  BlockKind = "list_item"
 	BlockTable     BlockKind = "table"
 	BlockFigure    BlockKind = "figure"
+	BlockCode      BlockKind = "code" // preformatted text (<pre>): whitespace is significant
 )
 
 // Cell is one table cell with the region it was read from.

@@ -86,9 +86,26 @@ func renderMarkdown(blocks []Block) string {
 			}
 			b.WriteString(marker + " " + text)
 			listWidths = append(listWidths[:d], len(marker)+1)
+		case BlockCode:
+			// Preformatted: emit a fenced block with the text verbatim, so its
+			// line breaks and indentation survive.
+			b.WriteString("```\n")
+			b.WriteString(block.Text)
+			if !strings.HasSuffix(block.Text, "\n") {
+				b.WriteByte('\n')
+			}
+			b.WriteString("```")
 		case BlockTable:
 			b.WriteString(markdownTable(block))
 		case BlockFigure:
+			// An item's own image: indent it to the current list content column
+			// so it stays inside the item instead of ending the list (and, under
+			// a wide marker like "100.", being read as an indented code block).
+			indent := 0
+			for _, w := range listWidths {
+				indent += w
+			}
+			b.WriteString(strings.Repeat(" ", indent))
 			b.WriteString("![](" + block.ID + ".png)")
 		default:
 			b.WriteString(text)

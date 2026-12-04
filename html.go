@@ -66,11 +66,14 @@ func xmlEncoding(data []byte) (string, bool) {
 	if i := strings.Index(decl, "?>"); i >= 0 {
 		decl = decl[:i]
 	}
-	if i := strings.Index(decl, "encoding="); i >= 0 {
-		rest := decl[i+len("encoding="):]
-		if len(rest) > 1 && (rest[0] == '"' || rest[0] == '\'') {
-			if j := strings.IndexByte(rest[1:], rest[0]); j >= 0 {
-				return rest[1 : 1+j], true
+	if i := strings.Index(decl, "encoding"); i >= 0 {
+		rest := strings.TrimLeft(decl[i+len("encoding"):], " \t\r\n")
+		if strings.HasPrefix(rest, "=") { // XML allows whitespace around the '='
+			rest = strings.TrimLeft(rest[1:], " \t\r\n")
+			if len(rest) > 1 && (rest[0] == '"' || rest[0] == '\'') {
+				if j := strings.IndexByte(rest[1:], rest[0]); j >= 0 {
+					return rest[1 : 1+j], true
+				}
 			}
 		}
 	}
@@ -196,7 +199,15 @@ func (w htmlWalker) walk(n *html.Node, blocks *[]Block) {
 					*blocks = append(*blocks, Block{Kind: BlockHeading, Level: htmlHeadingLevel(c.DataAtom), Text: t})
 				}
 				w.emitFigures(c, blocks)
-			case c.DataAtom == atom.P || c.DataAtom == atom.Pre:
+			case c.DataAtom == atom.Pre:
+				// Preformatted: whitespace is significant (code, ASCII tables),
+				// so keep it verbatim instead of collapsing it to a paragraph.
+				flush()
+				if t := strings.Trim(nodeText(c), "\n"); strings.TrimSpace(t) != "" {
+					*blocks = append(*blocks, Block{Kind: BlockCode, Text: t})
+				}
+				w.emitFigures(c, blocks)
+			case c.DataAtom == atom.P:
 				flush()
 				if t := normalizeSpace(w.gatherInline(c)); t != "" {
 					*blocks = append(*blocks, Block{Kind: BlockParagraph, Text: t})

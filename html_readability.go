@@ -42,12 +42,51 @@ func pickMainContent(root *html.Node) *html.Node {
 	}
 	walk(body)
 
-	// Only trust a sub-region when it holds most of the body's text; otherwise
-	// keep the whole body (a clean page has no boilerplate to strip).
-	if best != body && textLen(best)*2 < textLen(body) {
-		return body
+	// Only narrow to a sub-region when little real content sits outside it.
+	// A clean page may keep its heading and a closing paragraph as direct body
+	// children while the bulk is in a plain <div>; narrowing to that div would
+	// silently drop them. So keep the body unless the non-boilerplate text
+	// outside the candidate is small next to what the candidate holds.
+	if best != body {
+		outside := substantiveTextOutside(body, best)
+		if outside > textLen(best)/5 {
+			return body
+		}
 	}
 	return best
+}
+
+// substantiveTextOutside sums the non-boilerplate text in body that is not
+// inside keep — the content that narrowing to keep would discard (boilerplate
+// is dropped anyway, so it does not count).
+func substantiveTextOutside(body, keep *html.Node) int {
+	total := 0
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			switch {
+			case c == keep:
+				// the region we would keep; its text is not lost
+			case c.Type == html.TextNode:
+				total += len(normalizeSpace(c.Data))
+			case c.Type == html.ElementNode && !isBoilerplateElement(c):
+				walk(c)
+			}
+		}
+	}
+	walk(body)
+	return total
+}
+
+// isBoilerplateElement reports whether an element is page furniture the content
+// walker strips, so its text is not counted as content lost by narrowing.
+func isBoilerplateElement(n *html.Node) bool {
+	switch n.DataAtom {
+	case atom.Script, atom.Style, atom.Head, atom.Template, atom.Noscript,
+		atom.Nav, atom.Aside, atom.Footer, atom.Form:
+		return true
+	}
+	return matchesBoilerplate(n)
 }
 
 func isContentCandidate(a atom.Atom) bool {
@@ -138,11 +177,44 @@ func elementHay(n *html.Node) string {
 	return strings.ToLower(htmlAttr(n, "id") + " " + htmlAttr(n, "class") + " " + htmlAttr(n, "role"))
 }
 
+// containsAny reports whether hay contains any of the words at a token
+// boundary — bounded on both sides by the start/end of the string or a
+// non-letter/digit character. This matches "nav", "main-nav" and "share-button"
+// without the false positives of raw substring matching ("navy" is not nav,
+// "shared" is not share).
 func containsAny(hay string, words []string) bool {
 	for _, w := range words {
-		if strings.Contains(hay, w) {
-			return true
+		for from := 0; ; {
+			i := strings.Index(hay[from:], w)
+			if i < 0 {
+				break
+			}
+			i += from
+			beforeOK := i == 0 || !isWordByte(hay[i-1])
+			if beforeOK && endsAtBoundary(hay, i+len(w)) {
+				return true
+			}
+			from = i + 1
 		}
+	}
+	return false
+}
+
+// isWordByte reports whether b is an ASCII letter or digit (the class/id tokens
+// are lowercased ASCII identifiers).
+func isWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+// endsAtBoundary reports whether position i in hay is a token boundary, allowing
+// a single trailing "s" so a plural class like "comments" or "sidebars" still
+// matches "comment"/"sidebar" while "navy"/"shared" do not match "nav"/"share".
+func endsAtBoundary(hay string, i int) bool {
+	if i == len(hay) || !isWordByte(hay[i]) {
+		return true
+	}
+	if hay[i] == 's' && (i+1 == len(hay) || !isWordByte(hay[i+1])) {
+		return true
 	}
 	return false
 }

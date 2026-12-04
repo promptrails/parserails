@@ -237,3 +237,21 @@ func TestChunkOverlapShortBodyReachesPrefix(t *testing.T) {
 		t.Errorf("short-body overlap dropped the prefix provenance; chunks=%+v", chunks)
 	}
 }
+
+// TestChunkOverlapBoundedToLimit guards against a large Overlap relative to the
+// chunk limit: every chunk must still fit the limit, since the carried overlap
+// is bounded to it.
+func TestChunkOverlapBoundedToLimit(t *testing.T) {
+	words := func(s string) int { return len(strings.Fields(s)) }
+	para := strings.TrimSpace(strings.Repeat("a ", 30))
+	chunks := ChunkBlocks([]Block{{Kind: BlockParagraph, Text: para}},
+		ChunkOptions{MaxTokens: 6, Overlap: 20, TokenCounter: words})
+	if len(chunks) < 2 {
+		t.Fatalf("expected several chunks, got %d", len(chunks))
+	}
+	for i, c := range chunks {
+		if got := words(c.Text); got > 6 {
+			t.Errorf("chunk %d has %d tokens, over the 6-token limit:\n%q", i, got, c.Text)
+		}
+	}
+}

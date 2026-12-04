@@ -206,15 +206,40 @@ func emit(chunks *[]Chunk, group []Block, ov *carry, cfg chunkConfig) {
 
 	if cfg.overlap > 0 {
 		// Take the overlap from the whole emitted chunk, so a short body still
-		// carries a full overlap (reaching back into the prefix when needed).
+		// carries a full overlap (reaching back into the prefix when needed),
+		// then bound it to the chunk limit so a large overlap cannot by itself
+		// push the next chunk over budget.
 		nextPages, nextKinds := overlapProvenance(group, cfg.overlap)
 		if len(body) < cfg.overlap {
 			nextPages, nextKinds = pages, kinds // the tail reaches into the carried-in text
 		}
-		*ov = carry{text: tail(text, cfg.overlap), pages: nextPages, kinds: nextKinds, has: true}
+		if ovText := cfg.boundOverlap(tail(text, cfg.overlap)); ovText != "" {
+			*ov = carry{text: ovText, pages: nextPages, kinds: nextKinds, has: true}
+		} else {
+			*ov = carry{}
+		}
 	} else {
 		*ov = carry{}
 	}
+}
+
+// boundOverlap trims an overlap from the front (keeping the most recent words)
+// until it fits within the chunk limit measured by the configured counter,
+// leaving room for the separator and at least a little body. Without this a
+// large Overlap relative to the limit would make every chunk exceed it.
+func (cfg chunkConfig) boundOverlap(s string) string {
+	budget := cfg.limit - cfg.size("\n\n") - 1
+	if budget < 0 {
+		budget = 0
+	}
+	for s != "" && cfg.size(s) > budget {
+		i := strings.IndexByte(s, ' ')
+		if i < 0 {
+			return "" // a single oversized token: drop the overlap entirely
+		}
+		s = strings.TrimLeft(s[i+1:], " ")
+	}
+	return s
 }
 
 // overlapProvenance returns the pages and kinds of the trailing blocks whose
