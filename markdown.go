@@ -29,6 +29,10 @@ func renderMarkdown(blocks []Block) string {
 		last       BlockKind
 		listWidths []int // marker width (incl. trailing space) at each list depth
 	)
+	// Render depths relative to the shallowest list item in this sequence, so a
+	// chunk that begins part-way into a nested list (its parent emitted in an
+	// earlier chunk) does not reparent sibling items under one another.
+	baseIndent := minListIndent(blocks)
 	for _, block := range blocks {
 		text := strings.TrimSpace(block.Text)
 		if text == "" && block.Kind != BlockTable && block.Kind != BlockFigure {
@@ -58,9 +62,21 @@ func renderMarkdown(blocks []Block) string {
 			// Indent to the content column of the ancestor markers, so a nested
 			// list sits inside its parent item (CommonMark needs the indent to
 			// reach the parent's content, which "- " and "1. " differ on).
-			d := block.Indent
+			d := block.Indent - baseIndent
+			if d < 0 {
+				d = 0
+			}
+			if d > maxListDepth {
+				d = maxListDepth
+			}
+			// Pad any ancestor depth not yet seen with a default marker width, so
+			// items at the same depth indent equally even when the first one in
+			// this sequence is itself nested.
+			for len(listWidths) < d {
+				listWidths = append(listWidths, len("- "))
+			}
 			indent := 0
-			for i := 0; i < d && i < len(listWidths); i++ {
+			for i := 0; i < d; i++ {
 				indent += listWidths[i]
 			}
 			b.WriteString(strings.Repeat(" ", indent))
@@ -69,9 +85,6 @@ func renderMarkdown(blocks []Block) string {
 				marker = block.Marker
 			}
 			b.WriteString(marker + " " + text)
-			if d > len(listWidths) {
-				d = len(listWidths)
-			}
 			listWidths = append(listWidths[:d], len(marker)+1)
 		case BlockTable:
 			b.WriteString(markdownTable(block))
@@ -84,6 +97,32 @@ func renderMarkdown(blocks []Block) string {
 	}
 	b.WriteString("\n")
 	return b.String()
+}
+
+// maxListDepth bounds how deeply a list item is indented, so a pathologically
+// nested document cannot drive unbounded indentation and padding.
+const maxListDepth = 32
+
+// minListIndent is the smallest Indent among the renderable list items in a
+// sequence (0 when there are none). renderMarkdown subtracts it so a sequence
+// that starts part-way into a nested list is rendered from a consistent base.
+func minListIndent(blocks []Block) int {
+	min := -1
+	for _, block := range blocks {
+		if block.Kind != BlockListItem {
+			continue
+		}
+		if strings.TrimSpace(block.Text) == "" {
+			continue
+		}
+		if min < 0 || block.Indent < min {
+			min = block.Indent
+		}
+	}
+	if min < 0 {
+		return 0
+	}
+	return min
 }
 
 func clampLevel(level int) int {

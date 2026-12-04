@@ -490,6 +490,23 @@ func TestMarkdownFigureBetweenListItemsKeepsIndent(t *testing.T) {
 	}
 }
 
+func TestMarkdownSiblingDepthConsistentAtChunkStart(t *testing.T) {
+	// A chunk can begin part-way into a nested list, its Indent:0 parent having
+	// been emitted in an earlier chunk. Two Indent:1 siblings must render at the
+	// same depth, not with the second nested under the first.
+	blocks := []Block{
+		{Kind: BlockListItem, Indent: 1, Text: "A"},
+		{Kind: BlockListItem, Indent: 1, Text: "B"},
+	}
+	md := renderMarkdown(blocks)
+	if strings.Contains(md, "  - B") {
+		t.Errorf("sibling B was reparented under A:\n%s", md)
+	}
+	if !strings.Contains(md, "- A") || !strings.Contains(md, "- B") {
+		t.Errorf("both items should render:\n%s", md)
+	}
+}
+
 func TestHTMLReversedOrderedList(t *testing.T) {
 	src := `<html><body><ol reversed><li>a</li><li>b</li><li>c</li></ol></body></html>`
 	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})

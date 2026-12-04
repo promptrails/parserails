@@ -419,11 +419,19 @@ func (w *walker) read(ctx context.Context, node *Node, data []byte) {
 			return
 		}
 		budget := w.remaining // snapshot: the abandoned worker must not read mutable walker state
+		// Reserve the whole budget before launching the worker. On timeout
+		// bounded returns a zero result while the abandoned goroutine keeps
+		// decompressing up to budget bytes; holding the reservation stops a
+		// sibling EPUB from reusing that budget and exceeding MaxBytes. On a
+		// completed read we refund whatever it did not use.
+		w.remaining -= budget
 		res, err := bounded(ctx, w.parser, func(context.Context) (epubResult, error) {
 			doc, read, err := readEPUB(data, budget)
 			return epubResult{doc: doc, read: read}, err
 		})
-		w.remaining -= res.read // charge all decompressed bytes, not just text
+		if err == nil {
+			w.remaining += budget - res.read // refund the unused part of a completed read
+		}
 		if res.doc != nil {
 			node.Text = res.doc.Text()
 		}

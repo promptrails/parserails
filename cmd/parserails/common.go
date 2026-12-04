@@ -164,7 +164,7 @@ func decodeByContentType(body []byte, contentType string) []byte {
 	if contentType == "" {
 		return body
 	}
-	_, params, err := mime.ParseMediaType(contentType)
+	mediaType, params, err := mime.ParseMediaType(contentType)
 	if err != nil {
 		return body
 	}
@@ -180,7 +180,33 @@ func decodeByContentType(body []byte, contentType string) []byte {
 	if err != nil {
 		return body
 	}
+	// The decoded bytes are UTF-8, but an HTML/XML document still carries its
+	// original <meta charset>/<?xml encoding?> declaration; the format reader
+	// would honor that and decode a second time, corrupting the text. A UTF-8
+	// BOM, which the reader trusts above any in-document declaration, pins the
+	// result as UTF-8. Other text (CSV, plain text) is not re-sniffed and must
+	// not gain a BOM, so it is left as-is.
+	if isMarkupMediaType(mediaType) {
+		decoded = ensureUTF8BOM(decoded)
+	}
 	return decoded
+}
+
+// isMarkupMediaType reports whether a media type is parsed by the charset-
+// sniffing HTML/XML reader (and so needs a BOM to pin the decoded charset).
+func isMarkupMediaType(mediaType string) bool {
+	mediaType = strings.ToLower(mediaType)
+	return strings.Contains(mediaType, "html") || strings.Contains(mediaType, "xml")
+}
+
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
+// ensureUTF8BOM prepends a UTF-8 BOM unless one is already present.
+func ensureUTF8BOM(data []byte) []byte {
+	if bytes.HasPrefix(data, utf8BOM) {
+		return data
+	}
+	return append(append([]byte(nil), utf8BOM...), data...)
 }
 
 // oneFileArg checks that exactly one input was given.

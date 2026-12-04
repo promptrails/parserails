@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/promptrails/parserails"
 )
 
 func TestIsURLAndInputName(t *testing.T) {
@@ -83,8 +85,14 @@ func TestFetchURLLeavesBinaryUntouched(t *testing.T) {
 
 func TestDecodeByContentType(t *testing.T) {
 	latin1 := append([]byte("caf"), 0xE9)
-	if got := string(decodeByContentType(latin1, "text/html; charset=iso-8859-1")); got != "café" {
-		t.Errorf("iso-8859-1: got %q", got)
+	// HTML: decoded to UTF-8 and pinned with a BOM so the reader does not
+	// re-sniff a stale in-document charset declaration.
+	if got := decodeByContentType(latin1, "text/html; charset=iso-8859-1"); string(got) != string(utf8BOM)+"café" {
+		t.Errorf("iso-8859-1 html: got %q", got)
+	}
+	// Non-markup (CSV): decoded but NOT given a BOM — the reader does not sniff.
+	if got := decodeByContentType(latin1, "text/csv; charset=iso-8859-1"); string(got) != "café" {
+		t.Errorf("iso-8859-1 csv: got %q", got)
 	}
 	// No charset parameter: returned unchanged.
 	if got := decodeByContentType(latin1, "text/html"); string(got) != string(latin1) {
@@ -97,6 +105,37 @@ func TestDecodeByContentType(t *testing.T) {
 	// Unknown label: unchanged (left for the reader to sniff).
 	if got := decodeByContentType(latin1, "text/html; charset=no-such-charset"); string(got) != string(latin1) {
 		t.Errorf("unknown charset should pass through: got %q", got)
+	}
+}
+
+// TestFetchURLNoDoubleDecodeWithMeta is the end-to-end guard for the charset
+// path: a page that declares ISO-8859-1 in BOTH the HTTP header and a <meta>
+// tag must be decoded exactly once. Without the BOM pin, the HTML reader would
+// re-apply the meta charset to already-UTF-8 bytes and turn café into cafÃ©.
+func TestFetchURLNoDoubleDecodeWithMeta(t *testing.T) {
+	body := []byte(`<html><head><meta charset="iso-8859-1"></head><body><p>caf`)
+	body = append(body, 0xE9) // é in ISO-8859-1
+	body = append(body, []byte(`</p></body></html>`)...)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=iso-8859-1")
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+
+	data, err := fetchURL(srv.URL)
+	if err != nil {
+		t.Fatalf("fetchURL: %v", err)
+	}
+	doc, err := parserails.ReadDocument(data, parserails.FormatHTML)
+	if err != nil {
+		t.Fatalf("ReadDocument: %v", err)
+	}
+	txt := doc.Text()
+	if !strings.Contains(txt, "café") {
+		t.Errorf("text should contain café, got %q", txt)
+	}
+	if strings.Contains(txt, "Ã") {
+		t.Errorf("double-decode mojibake present: %q", txt)
 	}
 }
 
