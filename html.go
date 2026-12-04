@@ -9,46 +9,79 @@ import (
 	"golang.org/x/net/html/atom"
 )
 
+// HTMLOptions tunes HTML reading.
+type HTMLOptions struct {
+	// FullDocument keeps the whole <body>. By default ReadHTMLDocument extracts
+	// the main content — the article — and strips navigation, sidebars,
+	// headers, footers and similar boilerplate, which is what a RAG pipeline
+	// wants from a web page.
+	FullDocument bool
+
+	// KeepLinks renders an <a href> as a Markdown link [text](url) instead of
+	// just its text. Off by default.
+	KeepLinks bool
+}
+
 // ReadHTMLDocument parses an HTML (or XHTML) document into structured blocks —
-// headings, paragraphs, lists, tables and figures — the same [Block] shape a
-// native office read produces, with no geometry. Use it for web pages and HTML
-// exports; the result's Markdown/Text/Blocks and Metadata work as they do for
-// an [OfficeDocument].
-func ReadHTMLDocument(data []byte) (*OfficeDocument, error) {
+// headings, paragraphs, lists (nested), tables and figures — the same [Block]
+// shape a native office read produces, with no geometry. By default it extracts
+// the page's main content, dropping boilerplate; pass HTMLOptions.FullDocument
+// to keep everything. Metadata comes from <title>, <meta> and <html lang>.
+func ReadHTMLDocument(data []byte, opts ...HTMLOptions) (*OfficeDocument, error) {
+	var opt HTMLOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
 	root, err := html.Parse(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("parserails: parse html: %w", err)
 	}
+
 	meta := htmlMetadata(root)
-	body := findAtom(root, atom.Body)
-	if body == nil {
-		body = root
+	content := bodyOf(root)
+	strip := false
+	if !opt.FullDocument {
+		content = pickMainContent(root)
+		strip = true
 	}
+
+	w := htmlWalker{strip: strip, links: opt.KeepLinks}
 	var blocks []Block
-	walkHTML(body, &blocks)
+	w.walk(content, &blocks)
 	return &OfficeDocument{Format: FormatHTML, Blocks: blocks, Metadata: meta}, nil
 }
 
-// htmlDocBlocks parses one HTML/XHTML document into blocks, without metadata.
-// It is what the EPUB reader uses for each content document.
+// htmlDocBlocks parses one HTML/XHTML document into blocks (full content, no
+// boilerplate stripping). It is what the EPUB reader uses for each content
+// document, whose markup is already clean.
 func htmlDocBlocks(data []byte) ([]Block, error) {
 	root, err := html.Parse(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("parserails: parse html: %w", err)
 	}
-	body := findAtom(root, atom.Body)
-	if body == nil {
-		body = root
-	}
+	w := htmlWalker{}
 	var blocks []Block
-	walkHTML(body, &blocks)
+	w.walk(bodyOf(root), &blocks)
 	return blocks, nil
 }
 
-// walkHTML turns an element's children into blocks. Block-level elements emit a
-// block; inline content between them is gathered into paragraphs; other
-// containers are recursed into.
-func walkHTML(n *html.Node, blocks *[]Block) {
+func bodyOf(root *html.Node) *html.Node {
+	if b := findAtom(root, atom.Body); b != nil {
+		return b
+	}
+	return root
+}
+
+// htmlWalker turns a subtree into blocks.
+type htmlWalker struct {
+	strip bool // drop navigation/sidebar/footer chrome
+	links bool // render <a> as a Markdown link
+}
+
+// walk emits blocks for an element's children. Phrasing (inline) content
+// between block elements is gathered into paragraphs; headings, lists, tables
+// and images become their own blocks; other elements are recursed into.
+func (w htmlWalker) walk(n *html.Node, blocks *[]Block) {
 	var inline strings.Builder
 	flush := func() {
 		if t := normalizeSpace(inline.String()); t != "" {
@@ -61,75 +94,112 @@ func walkHTML(n *html.Node, blocks *[]Block) {
 		switch c.Type {
 		case html.TextNode:
 			inline.WriteString(c.Data)
-			inline.WriteByte(' ')
 		case html.ElementNode:
-			switch c.DataAtom {
-			case atom.Script, atom.Style, atom.Head, atom.Template, atom.Noscript:
-				// non-content
-			case atom.H1, atom.H2, atom.H3, atom.H4, atom.H5, atom.H6:
+			if w.skipElement(c) {
+				continue
+			}
+			switch {
+			case isHeadingAtom(c.DataAtom):
 				flush()
-				if t := inlineText(c); t != "" {
+				if t := normalizeSpace(w.gatherInline(c)); t != "" {
 					*blocks = append(*blocks, Block{Kind: BlockHeading, Level: htmlHeadingLevel(c.DataAtom), Text: t})
 				}
-			case atom.P, atom.Blockquote, atom.Pre, atom.Figcaption, atom.Dd, atom.Dt:
+				w.emitFigures(c, blocks)
+			case c.DataAtom == atom.P || c.DataAtom == atom.Pre:
 				flush()
-				if t := inlineText(c); t != "" {
+				if t := normalizeSpace(w.gatherInline(c)); t != "" {
 					*blocks = append(*blocks, Block{Kind: BlockParagraph, Text: t})
 				}
-			case atom.Ul, atom.Ol:
+				w.emitFigures(c, blocks)
+			case c.DataAtom == atom.Ul || c.DataAtom == atom.Ol:
 				flush()
-				emitList(c, c.DataAtom == atom.Ol, blocks)
-			case atom.Table:
+				w.emitList(c, c.DataAtom == atom.Ol, 0, blocks)
+			case c.DataAtom == atom.Table:
 				flush()
-				if tbl, ok := htmlTable(c); ok {
+				if tbl, ok := w.htmlTable(c); ok {
 					*blocks = append(*blocks, tbl)
 				}
-			case atom.Img:
+			case c.DataAtom == atom.Img:
 				flush()
 				if fig, ok := imgFigure(c); ok {
 					*blocks = append(*blocks, fig)
 				}
-			case atom.Br:
+			case c.DataAtom == atom.Br:
 				inline.WriteByte(' ')
+			case isInlineElement(c.DataAtom) && !containsImg(c):
+				inline.WriteString(w.gatherInline(c))
 			default:
-				if isInlineElement(c.DataAtom) {
-					inline.WriteString(inlineText(c))
-					inline.WriteByte(' ')
-				} else {
-					flush()
-					walkHTML(c, blocks)
-				}
+				// A container (div, section, blockquote, dd, …) or an inline
+				// element wrapping an image: recurse for nested structure.
+				flush()
+				w.walk(c, blocks)
 			}
 		}
 	}
 	flush()
 }
 
-// emitList turns a <ul>/<ol>'s items into list-item blocks.
-func emitList(list *html.Node, ordered bool, blocks *[]Block) {
+// skipElement reports whether an element is non-content (script/style/head) or,
+// when stripping chrome, page furniture (nav/aside/footer/form or an element
+// whose class/id reads as boilerplate).
+func (w htmlWalker) skipElement(n *html.Node) bool {
+	switch n.DataAtom {
+	case atom.Script, atom.Style, atom.Head, atom.Template, atom.Noscript:
+		return true
+	}
+	if !w.strip {
+		return false
+	}
+	switch n.DataAtom {
+	case atom.Nav, atom.Aside, atom.Footer, atom.Header, atom.Form:
+		return true
+	}
+	return matchesBoilerplate(n)
+}
+
+// emitList turns a <ul>/<ol>'s items into list-item blocks, recursing into
+// nested lists with an increasing indent.
+func (w htmlWalker) emitList(list *html.Node, ordered bool, depth int, blocks *[]Block) {
 	n := 0
 	for li := list.FirstChild; li != nil; li = li.NextSibling {
 		if li.Type != html.ElementNode || li.DataAtom != atom.Li {
 			continue
 		}
 		n++
-		text := inlineText(li)
-		if text == "" {
-			continue
+		if text := normalizeSpace(w.liDirectText(li)); text != "" {
+			b := Block{Kind: BlockListItem, Text: text, Ordered: ordered, Indent: depth}
+			if ordered {
+				b.Marker = fmt.Sprintf("%d.", n)
+			} else {
+				b.Marker = "-"
+			}
+			*blocks = append(*blocks, b)
 		}
-		b := Block{Kind: BlockListItem, Text: text, Ordered: ordered}
-		if ordered {
-			b.Marker = fmt.Sprintf("%d.", n)
-		} else {
-			b.Marker = "-"
+		w.emitFigures(li, blocks)
+		for child := li.FirstChild; child != nil; child = child.NextSibling {
+			if child.Type == html.ElementNode && (child.DataAtom == atom.Ul || child.DataAtom == atom.Ol) {
+				w.emitList(child, child.DataAtom == atom.Ol, depth+1, blocks)
+			}
 		}
-		*blocks = append(*blocks, b)
 	}
 }
 
-// htmlTable builds a table block from a <table>, taking a <th> row (or the
-// first row) as the header.
-func htmlTable(table *html.Node) (Block, bool) {
+// liDirectText gathers a list item's own inline text, excluding any nested
+// lists (which become their own items).
+func (w htmlWalker) liDirectText(li *html.Node) string {
+	var b strings.Builder
+	for c := li.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && (c.DataAtom == atom.Ul || c.DataAtom == atom.Ol) {
+			continue
+		}
+		b.WriteString(w.gatherInlineNode(c))
+	}
+	return b.String()
+}
+
+// htmlTable builds a table block, taking a <th> row (or the first row) as the
+// header.
+func (w htmlWalker) htmlTable(table *html.Node) (Block, bool) {
 	var rows [][]Cell
 	var header []Cell
 	haveHeader := false
@@ -145,7 +215,7 @@ func htmlTable(table *html.Node) (Block, bool) {
 				isHeader = true
 			}
 			if cell.DataAtom == atom.Th || cell.DataAtom == atom.Td {
-				cells = append(cells, Cell{Text: inlineText(cell)})
+				cells = append(cells, Cell{Text: normalizeSpace(w.gatherInline(cell))})
 			}
 		}
 		if len(cells) == 0 {
@@ -159,19 +229,21 @@ func htmlTable(table *html.Node) (Block, bool) {
 		rows = append(rows, cells)
 	}
 
-	var walk func(n *html.Node)
-	walk = func(n *html.Node) {
+	var walkRows func(*html.Node)
+	walkRows = func(n *html.Node) {
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			if c.Type == html.ElementNode && c.DataAtom == atom.Tr {
+			if c.Type != html.ElementNode {
+				continue
+			}
+			if c.DataAtom == atom.Tr {
 				visitRow(c)
-			} else if c.Type == html.ElementNode {
-				walk(c)
+			} else {
+				walkRows(c)
 			}
 		}
 	}
-	walk(table)
+	walkRows(table)
 
-	// With no <th> header, promote the first row so the table is well-formed.
 	if !haveHeader && len(rows) > 0 {
 		header = rows[0]
 		rows = rows[1:]
@@ -182,8 +254,28 @@ func htmlTable(table *html.Node) (Block, bool) {
 	return Block{Kind: BlockTable, Header: header, Rows: rows}, true
 }
 
+// emitFigures emits a figure block for each <img> descendant.
+func (w htmlWalker) emitFigures(n *html.Node, blocks *[]Block) {
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if c.Type != html.ElementNode {
+				continue
+			}
+			if c.DataAtom == atom.Img {
+				if fig, ok := imgFigure(c); ok {
+					*blocks = append(*blocks, fig)
+				}
+				continue
+			}
+			walk(c)
+		}
+	}
+	walk(n)
+}
+
 // imgFigure makes a figure block from an <img>, using its alt text as the id
-// hint, else the src's base.
+// hint, else the src.
 func imgFigure(img *html.Node) (Block, bool) {
 	alt := strings.TrimSpace(htmlAttr(img, "alt"))
 	src := strings.TrimSpace(htmlAttr(img, "src"))
@@ -197,30 +289,40 @@ func imgFigure(img *html.Node) (Block, bool) {
 	return Block{Kind: BlockFigure, ID: id}, true
 }
 
-// inlineText gathers an element's text, turning <br> into a space and skipping
-// script/style, then normalizes whitespace.
-func inlineText(n *html.Node) string {
+// gatherInline returns an element's phrasing content as raw text (no
+// normalization), rendering <a> as a Markdown link when KeepLinks is set and
+// turning <br> into a space. normalizeSpace is applied by the caller once.
+func (w htmlWalker) gatherInline(n *html.Node) string {
 	var b strings.Builder
-	var walk func(*html.Node)
-	walk = func(n *html.Node) {
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			switch c.Type {
-			case html.TextNode:
-				b.WriteString(c.Data)
-			case html.ElementNode:
-				switch c.DataAtom {
-				case atom.Script, atom.Style:
-					// skip
-				case atom.Br:
-					b.WriteByte(' ')
-				default:
-					walk(c)
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		b.WriteString(w.gatherInlineNode(c))
+	}
+	return b.String()
+}
+
+func (w htmlWalker) gatherInlineNode(c *html.Node) string {
+	switch c.Type {
+	case html.TextNode:
+		return c.Data
+	case html.ElementNode:
+		switch c.DataAtom {
+		case atom.Script, atom.Style:
+			return ""
+		case atom.Br:
+			return " "
+		case atom.A:
+			text := w.gatherInline(c)
+			if href := strings.TrimSpace(htmlAttr(c, "href")); w.links && href != "" {
+				if t := strings.TrimSpace(normalizeSpace(text)); t != "" {
+					return "[" + t + "](" + href + ")"
 				}
 			}
+			return text
+		default:
+			return w.gatherInline(c)
 		}
 	}
-	walk(n)
-	return normalizeSpace(b.String())
+	return ""
 }
 
 // normalizeSpace collapses runs of whitespace to single spaces and trims.
@@ -245,15 +347,36 @@ func htmlHeadingLevel(a atom.Atom) int {
 	}
 }
 
+func isHeadingAtom(a atom.Atom) bool {
+	switch a {
+	case atom.H1, atom.H2, atom.H3, atom.H4, atom.H5, atom.H6:
+		return true
+	}
+	return false
+}
+
 // isInlineElement reports whether an element is phrasing content whose text
-// should flow into the surrounding paragraph rather than start a new block.
+// flows into the surrounding paragraph rather than starting a new block.
 func isInlineElement(a atom.Atom) bool {
 	switch a {
 	case atom.A, atom.Span, atom.B, atom.I, atom.Em, atom.Strong, atom.Code,
 		atom.Small, atom.Sub, atom.Sup, atom.Mark, atom.Abbr, atom.Time,
 		atom.Q, atom.Cite, atom.U, atom.S, atom.Kbd, atom.Samp, atom.Var,
-		atom.Label, atom.Big, atom.Tt, atom.Del, atom.Ins:
+		atom.Label, atom.Big, atom.Tt, atom.Del, atom.Ins, atom.Bdi, atom.Bdo,
+		atom.Wbr:
 		return true
+	}
+	return false
+}
+
+func containsImg(n *html.Node) bool {
+	if n.Type == html.ElementNode && n.DataAtom == atom.Img {
+		return true
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if containsImg(c) {
+			return true
+		}
 	}
 	return false
 }
@@ -265,25 +388,25 @@ func htmlMetadata(root *html.Node) DocumentMetadata {
 		meta.Language = strings.TrimSpace(htmlAttr(h, "lang"))
 	}
 	if t := findAtom(root, atom.Title); t != nil {
-		meta.Title = inlineText(t)
-	}
-	var walk func(*html.Node)
-	walk = func(n *html.Node) {
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			if c.Type == html.ElementNode && c.DataAtom == atom.Meta {
-				switch strings.ToLower(htmlAttr(c, "name")) {
-				case "author":
-					meta.Author = strings.TrimSpace(htmlAttr(c, "content"))
-				case "description":
-					meta.Subject = strings.TrimSpace(htmlAttr(c, "content"))
-				case "keywords":
-					meta.Keywords = splitKeywords(htmlAttr(c, "content"))
-				}
-			}
-			walk(c)
-		}
+		meta.Title = normalizeSpace(nodeText(t))
 	}
 	if head := findAtom(root, atom.Head); head != nil {
+		var walk func(*html.Node)
+		walk = func(n *html.Node) {
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				if c.Type == html.ElementNode && c.DataAtom == atom.Meta {
+					switch strings.ToLower(htmlAttr(c, "name")) {
+					case "author":
+						meta.Author = strings.TrimSpace(htmlAttr(c, "content"))
+					case "description":
+						meta.Subject = strings.TrimSpace(htmlAttr(c, "content"))
+					case "keywords":
+						meta.Keywords = splitKeywords(htmlAttr(c, "content"))
+					}
+				}
+				walk(c)
+			}
+		}
 		walk(head)
 	}
 	return meta
@@ -302,7 +425,7 @@ func findAtom(n *html.Node, a atom.Atom) *html.Node {
 	return nil
 }
 
-// attr returns an element's attribute value, or "".
+// htmlAttr returns an element's attribute value, or "".
 func htmlAttr(n *html.Node, key string) string {
 	for _, a := range n.Attr {
 		if a.Key == key {
@@ -310,4 +433,24 @@ func htmlAttr(n *html.Node, key string) string {
 		}
 	}
 	return ""
+}
+
+// nodeText gathers all descendant text verbatim.
+func nodeText(n *html.Node) string {
+	var b strings.Builder
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			switch c.Type {
+			case html.TextNode:
+				b.WriteString(c.Data)
+			case html.ElementNode:
+				if c.DataAtom != atom.Script && c.DataAtom != atom.Style {
+					walk(c)
+				}
+			}
+		}
+	}
+	walk(n)
+	return b.String()
 }

@@ -42,6 +42,7 @@ type Block struct {
 
 	Ordered bool   `json:"ordered,omitempty"` // list item
 	Marker  string `json:"marker,omitempty"`  // the bullet or number as written
+	Indent  int    `json:"indent,omitempty"`  // list item nesting depth, 0 at top level
 
 	Header []Cell   `json:"header,omitempty"` // table
 	Rows   [][]Cell `json:"rows,omitempty"`

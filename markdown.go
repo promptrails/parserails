@@ -49,6 +49,9 @@ func renderMarkdown(blocks []Block) string {
 			b.WriteByte(' ')
 			b.WriteString(text)
 		case BlockListItem:
+			if block.Indent > 0 {
+				b.WriteString(strings.Repeat("  ", block.Indent))
+			}
 			if block.Ordered {
 				b.WriteString(block.Marker + " " + text)
 			} else {

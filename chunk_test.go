@@ -76,10 +76,10 @@ func TestChunkOverlapRepeatsTail(t *testing.T) {
 		{Kind: BlockParagraph, Text: "delta echo foxtrot", Page: 0},
 	}
 	chunks := ChunkBlocks(blocks, ChunkOptions{MaxChars: 25, Overlap: 8})
-	if len(chunks) != 2 {
-		t.Fatalf("expected 2 chunks, got %d", len(chunks))
+	if len(chunks) < 2 {
+		t.Fatalf("expected at least 2 chunks, got %d", len(chunks))
 	}
-	// The second chunk should begin with a tail of the first.
+	// A later chunk should begin with the tail ("charlie") of the first.
 	if !strings.Contains(chunks[1].Text, "charlie") {
 		t.Errorf("overlap not applied; chunk 2 = %q", chunks[1].Text)
 	}
@@ -98,5 +98,69 @@ func TestChunkTokenMode(t *testing.T) {
 	}
 	if chunks[0].Tokens == 0 {
 		t.Error("token-mode chunk should report Tokens")
+	}
+}
+
+func TestChunkSplitsTableRowsWhenEnabled(t *testing.T) {
+	tbl := Block{Kind: BlockTable, Header: []Cell{{Text: "A"}, {Text: "B"}}}
+	for i := 0; i < 10; i++ {
+		tbl.Rows = append(tbl.Rows, []Cell{{Text: "xxxxx"}, {Text: "yyyyy"}})
+	}
+	chunks := ChunkBlocks([]Block{tbl}, ChunkOptions{MaxChars: 60, SplitTables: true})
+	if len(chunks) < 2 {
+		t.Fatalf("an oversized table with SplitTables should split, got %d", len(chunks))
+	}
+	for i, c := range chunks {
+		if !strings.Contains(c.Text, "| A | B |") {
+			t.Errorf("chunk %d missing repeated header:\n%s", i, c.Text)
+		}
+	}
+}
+
+func TestChunkOverlapCountsTowardBudget(t *testing.T) {
+	words := func(s string) int { return len(strings.Fields(s)) }
+	blocks := []Block{
+		{Kind: BlockHeading, Level: 1, Text: "Alpha Bravo", Page: 0},        // 2 words
+		{Kind: BlockParagraph, Text: "charlie delta echo foxtrot", Page: 0}, // 4 words
+	}
+	chunks := ChunkBlocks(blocks, ChunkOptions{MaxTokens: 6, TokenCounter: words, Overlap: 20})
+	for i, c := range chunks {
+		if c.Tokens > 6 {
+			t.Errorf("chunk %d has %d tokens, over the 6 budget (overlap not counted)", i, c.Tokens)
+		}
+	}
+}
+
+func TestChunkTokenModeReportsEvenWhenEqualToBytes(t *testing.T) {
+	words := func(s string) int { return len(strings.Fields(s)) }
+	// A single one-letter word: token count (1) equals neither suppressed.
+	chunks := ChunkBlocks([]Block{{Kind: BlockParagraph, Text: "a"}}, ChunkOptions{MaxTokens: 5, TokenCounter: words})
+	if len(chunks) != 1 || chunks[0].Tokens != 1 {
+		t.Errorf("token-mode chunk should report Tokens=1, got %+v", chunks)
+	}
+}
+
+func TestChunkOverlapCarriesProvenance(t *testing.T) {
+	blocks := []Block{
+		{Kind: BlockParagraph, Text: "First paragraph lives on page zero here", Page: 0},
+		{Kind: BlockParagraph, Text: "Second paragraph lives on page one now", Page: 1},
+	}
+	chunks := ChunkBlocks(blocks, ChunkOptions{MaxChars: 40, Overlap: 12})
+
+	// Some chunk begins with overlap from page 0 while its own content is on
+	// page 1; it must cite both pages, not only its own.
+	citesBoth := false
+	for _, c := range chunks {
+		has0, has1 := false, false
+		for _, p := range c.Pages {
+			has0 = has0 || p == 0
+			has1 = has1 || p == 1
+		}
+		if has0 && has1 {
+			citesBoth = true
+		}
+	}
+	if !citesBoth {
+		t.Errorf("an overlapped chunk should cite the overlap's source page; chunks=%+v", chunks)
 	}
 }

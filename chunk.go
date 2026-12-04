@@ -71,13 +71,13 @@ func ChunkBlocks(blocks []Block, opt ChunkOptions) []Chunk {
 
 	var chunks []Chunk
 	var group []Block
-	var prevTail string
+	var ov carry // overlap carried from the previous chunk
 
 	flush := func() {
 		if len(group) == 0 {
 			return
 		}
-		emit(&chunks, group, &prevTail, cfg)
+		emit(&chunks, group, &ov, cfg)
 		group = nil
 	}
 
@@ -87,40 +87,82 @@ func ChunkBlocks(blocks []Block, opt ChunkOptions) []Chunk {
 			continue
 		}
 
-		// A single block that is itself too big: flush what we have, then split
-		// it (text) or emit it whole (table/figure).
-		if cfg.size(renderMarkdown([]Block{b})) > cfg.limit {
+		// Adding this block to the group would (with the overlap that gets
+		// prepended) exceed the limit: flush the group first. This runs before
+		// the single-block check so the overlap it leaves is accounted for.
+		if len(group) > 0 && cfg.size(withOverlap(ov.text, renderMarkdown(append(group, b)))) > cfg.limit {
 			flush()
-			if (b.Kind == BlockTable || b.Kind == BlockFigure) && !cfg.splitTables {
-				emit(&chunks, []Block{b}, &prevTail, cfg)
-				continue
+		}
+
+		// A single block that, with the overlap now pending, is itself too big:
+		// split it (text or table rows) or, for a figure / an un-splittable
+		// table, emit it whole.
+		if cfg.size(withOverlap(ov.text, renderMarkdown([]Block{b}))) > cfg.limit {
+			flush()
+			budget := cfg.splitBudget(ov)
+			var parts []Block
+			switch {
+			case b.Kind == BlockTable && cfg.splitTables:
+				parts = splitTable(b, cfg, budget)
+			case b.Kind == BlockTable || b.Kind == BlockFigure:
+				parts = []Block{b}
+			default:
+				parts = splitBlock(b, cfg, budget)
 			}
-			for _, part := range splitBlock(b, cfg) {
-				emit(&chunks, []Block{part}, &prevTail, cfg)
+			for _, part := range parts {
+				emit(&chunks, []Block{part}, &ov, cfg)
 			}
 			continue
 		}
 
-		// Would adding this block push the group over the limit? Flush first.
-		if len(group) > 0 && cfg.size(renderMarkdown(append(group, b))) > cfg.limit {
-			flush()
-		}
 		group = append(group, b)
 	}
 	flush()
 	return chunks
 }
 
+// carry is the overlap text from the previous chunk and its provenance, so a
+// chunk that begins with overlap still reports the page/kind that text came
+// from.
+type carry struct {
+	text string
+	page int
+	kind BlockKind
+	has  bool
+}
+
+// withOverlap prepends overlap text to a chunk body.
+func withOverlap(tail, body string) string {
+	if tail == "" {
+		return body
+	}
+	return tail + "\n\n" + body
+}
+
+// splitBudget is the size a split part targets, leaving room for the overlap
+// that will be prepended.
+func (cfg chunkConfig) splitBudget(ov carry) int {
+	budget := cfg.limit
+	if ov.text != "" {
+		budget -= cfg.size(ov.text) + cfg.size("\n\n")
+	}
+	if budget < 1 {
+		budget = 1
+	}
+	return budget
+}
+
 type chunkConfig struct {
 	limit       int
 	overlap     int
 	splitTables bool
+	tokenMode   bool
 	size        func(string) int
 }
 
 func resolveChunkOptions(opt ChunkOptions) chunkConfig {
 	useTokens := opt.TokenCounter != nil && opt.MaxTokens > 0
-	cfg := chunkConfig{overlap: opt.Overlap, splitTables: opt.SplitTables}
+	cfg := chunkConfig{overlap: opt.Overlap, splitTables: opt.SplitTables, tokenMode: useTokens}
 	if useTokens {
 		cfg.limit = opt.MaxTokens
 		cfg.size = opt.TokenCounter
@@ -137,29 +179,56 @@ func resolveChunkOptions(opt ChunkOptions) chunkConfig {
 	return cfg
 }
 
-// emit renders a block group into a chunk, prepends the overlap tail of the
-// previous chunk, appends it to chunks, and updates the tail.
-func emit(chunks *[]Chunk, group []Block, prevTail *string, cfg chunkConfig) {
+// emit renders a block group into a chunk, prepending the previous chunk's
+// overlap (and its provenance), appends it to chunks, and updates the overlap.
+func emit(chunks *[]Chunk, group []Block, ov *carry, cfg chunkConfig) {
 	body := strings.TrimRight(renderMarkdown(group), "\n")
 	if body == "" {
 		return
 	}
-	text := body
-	if *prevTail != "" {
-		text = *prevTail + "\n\n" + body
+	text := withOverlap(ov.text, body)
+
+	pages := pagesOf(group)
+	kinds := kindsOf(group)
+	if ov.has {
+		// The overlap text came from the previous chunk's tail; credit its page
+		// and kind so the chunk can still be cited to its real source.
+		pages = mergeInt(ov.page, pages)
+		kinds = mergeKind(ov.kind, kinds)
 	}
 
-	c := Chunk{Text: text, Chars: len(text), Pages: pagesOf(group), Kinds: kindsOf(group)}
-	if cfg.size != nil {
-		if n := cfg.size(text); n != len(text) {
-			c.Tokens = n
-		}
+	c := Chunk{Text: text, Chars: len(text), Pages: pages, Kinds: kinds}
+	if cfg.tokenMode {
+		c.Tokens = cfg.size(text)
 	}
 	*chunks = append(*chunks, c)
 
 	if cfg.overlap > 0 {
-		*prevTail = tail(body, cfg.overlap)
+		last := group[len(group)-1]
+		*ov = carry{text: tail(body, cfg.overlap), page: last.Page, kind: last.Kind, has: true}
+	} else {
+		*ov = carry{}
 	}
+}
+
+// mergeInt returns pages with v prepended if not already present.
+func mergeInt(v int, pages []int) []int {
+	for _, p := range pages {
+		if p == v {
+			return pages
+		}
+	}
+	return append([]int{v}, pages...)
+}
+
+// mergeKind returns kinds with v prepended if not already present.
+func mergeKind(v BlockKind, kinds []BlockKind) []BlockKind {
+	for _, k := range kinds {
+		if k == v {
+			return kinds
+		}
+	}
+	return append([]BlockKind{v}, kinds...)
 }
 
 // tail returns the last n bytes of s, trimmed to a rune boundary and, when
@@ -180,9 +249,9 @@ func tail(s string, n int) string {
 	return strings.TrimSpace(t)
 }
 
-// splitBlock splits one oversized text block into blocks each within the limit,
+// splitBlock splits one oversized text block into blocks each within budget,
 // breaking on word boundaries.
-func splitBlock(b Block, cfg chunkConfig) []Block {
+func splitBlock(b Block, cfg chunkConfig, budget int) []Block {
 	words := strings.Fields(b.Text)
 	if len(words) == 0 {
 		return []Block{b}
@@ -203,12 +272,46 @@ func splitBlock(b Block, cfg chunkConfig) []Block {
 		if len(cur) > 0 {
 			candidate = strings.Join(cur, " ") + " " + w
 		}
-		if len(cur) > 0 && cfg.size(renderMarkdown([]Block{withText(b, candidate)})) > cfg.limit {
+		if len(cur) > 0 && cfg.size(renderMarkdown([]Block{withText(b, candidate)})) > budget {
 			flush()
 		}
 		cur = append(cur, w)
 	}
 	flush()
+	return out
+}
+
+// splitTable splits an oversized table into tables each within budget, repeating
+// the header on every part so each chunk is a well-formed table.
+func splitTable(b Block, cfg chunkConfig, budget int) []Block {
+	if len(b.Rows) == 0 {
+		return []Block{b}
+	}
+	var out []Block
+	var cur [][]Cell
+	flush := func() {
+		if len(cur) == 0 {
+			return
+		}
+		part := b
+		part.Rows = append([][]Cell(nil), cur...)
+		out = append(out, part)
+		cur = nil
+	}
+	for _, row := range b.Rows {
+		if len(cur) > 0 {
+			trial := b
+			trial.Rows = append(append([][]Cell(nil), cur...), row)
+			if cfg.size(renderMarkdown([]Block{trial})) > budget {
+				flush()
+			}
+		}
+		cur = append(cur, row)
+	}
+	flush()
+	if len(out) == 0 {
+		return []Block{b}
+	}
 	return out
 }
 

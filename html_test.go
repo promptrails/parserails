@@ -88,3 +88,99 @@ func TestHTMLFormatDetection(t *testing.T) {
 		t.Error("xml should not sniff as html")
 	}
 }
+
+func TestHTMLMainContentStripsBoilerplate(t *testing.T) {
+	src := `<html><body>
+	  <nav><a href="/">Home</a> <a href="/about">About</a> <a href="/contact">Contact</a></nav>
+	  <header><h1>Site Name</h1></header>
+	  <article>
+	    <h1>The Real Article</h1>
+	    <p>` + strings.Repeat("This is the substantive body of the article. ", 20) + `</p>
+	  </article>
+	  <aside class="sidebar"><a href="/x">Related 1</a><a href="/y">Related 2</a></aside>
+	  <footer>Copyright 2026</footer>
+	</body></html>`
+
+	doc, err := ReadHTMLDocument([]byte(src))
+	if err != nil {
+		t.Fatalf("ReadHTMLDocument: %v", err)
+	}
+	md := doc.Markdown()
+	if !strings.Contains(md, "The Real Article") {
+		t.Errorf("main content dropped:\n%s", md)
+	}
+	for _, chrome := range []string{"Home", "About", "Related 1", "Copyright", "Site Name"} {
+		if strings.Contains(md, chrome) {
+			t.Errorf("boilerplate %q not stripped:\n%s", chrome, md)
+		}
+	}
+}
+
+func TestHTMLFullDocumentKeepsEverything(t *testing.T) {
+	src := `<html><body><nav><a href="/">Home</a></nav><article><p>Body.</p></article></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	if !strings.Contains(doc.Text(), "Home") {
+		t.Error("FullDocument should keep the nav")
+	}
+}
+
+func TestHTMLImageInParagraphPreserved(t *testing.T) {
+	src := `<html><body><article><p>Text <img src="d.png" alt="A diagram"> after.</p>` + strings.Repeat("<p>filler text here</p>", 10) + `</article></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	var fig *Block
+	for i := range doc.Blocks {
+		if doc.Blocks[i].Kind == BlockFigure {
+			fig = &doc.Blocks[i]
+		}
+	}
+	if fig == nil || fig.ID != "A diagram" {
+		t.Errorf("image inside paragraph was lost: %+v", doc.Blocks)
+	}
+}
+
+func TestHTMLNestedBlocksNotMerged(t *testing.T) {
+	src := `<html><body><blockquote><p>First paragraph.</p><p>Second paragraph.</p></blockquote></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	paras := 0
+	for _, b := range doc.Blocks {
+		if b.Kind == BlockParagraph {
+			paras++
+			if strings.Contains(b.Text, "FirstSecond") || strings.Contains(b.Text, "First paragraph.Second") {
+				t.Errorf("nested paragraphs merged: %q", b.Text)
+			}
+		}
+	}
+	if paras != 2 {
+		t.Errorf("expected 2 paragraphs from the blockquote, got %d", paras)
+	}
+}
+
+func TestHTMLInlineWhitespace(t *testing.T) {
+	src := `<html><body><div>micro<strong>scope</strong>.</div></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	if len(doc.Blocks) == 0 || doc.Blocks[0].Text != "microscope." {
+		t.Errorf("inline whitespace wrong: %+v", doc.Blocks)
+	}
+}
+
+func TestHTMLNestedLists(t *testing.T) {
+	src := `<html><body><ul><li>top<ul><li>nested</li></ul></li></ul></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	var depths []int
+	for _, b := range doc.Blocks {
+		if b.Kind == BlockListItem {
+			depths = append(depths, b.Indent)
+		}
+	}
+	if len(depths) != 2 || depths[0] != 0 || depths[1] != 1 {
+		t.Errorf("nested list depths = %v, want [0 1]", depths)
+	}
+}
+
+func TestHTMLKeepLinks(t *testing.T) {
+	src := `<html><body><p>See <a href="https://x.com">the site</a>.</p></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true, KeepLinks: true})
+	if !strings.Contains(doc.Text(), "[the site](https://x.com)") {
+		t.Errorf("link not rendered: %q", doc.Text())
+	}
+}
