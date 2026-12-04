@@ -404,6 +404,13 @@ func (w *walker) read(ctx context.Context, node *Node, data []byte) {
 			return
 		}
 		node.Text = text
+	case node.Format == FormatHTML, node.Format == FormatEPUB, node.Format == FormatCSV:
+		doc, err := ReadDocument(data, node.Format)
+		if err != nil {
+			node.Err = err
+			return
+		}
+		node.Text = doc.Text()
 	case node.Format.IsOOXML() && w.parser.nativeOffice:
 		text, err := w.parser.nativeOfficeText(ctx, data, node.Format)
 		if err != nil {

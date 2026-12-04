@@ -72,6 +72,12 @@ func cmdParse(args []string) error {
 		return err
 	}
 
+	// Non-geometry native formats (HTML, EPUB, CSV/TSV, plain text) have no page
+	// layout to lay out; read them natively and render from their blocks.
+	if detected := parserails.Detect(inputName(fs.Arg(0)), data); detected.NativelyReadable() && !detected.IsOOXML() {
+		return writeNativeDocument(data, detected, *format)
+	}
+
 	// -native-office means "do not call LibreOffice". Honour it here rather
 	// than handing the package to ParseData, which always converts: text and
 	// Markdown do not need a page layout, and demanding LibreOffice for them
@@ -103,6 +109,26 @@ func cmdParse(args []string) error {
 		_, err = fmt.Println(doc.Text())
 		return err
 	}
+}
+
+// writeNativeDocument reads a native (no-geometry) document — HTML, EPUB,
+// CSV/TSV or plain text — and renders it in the requested format.
+func writeNativeDocument(data []byte, format parserails.Format, out string) error {
+	doc, err := parserails.ReadDocument(data, format)
+	if err != nil {
+		return err
+	}
+	switch out {
+	case "json":
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(doc)
+	case "markdown":
+		_, err = fmt.Print(doc.Markdown())
+	default:
+		_, err = fmt.Println(doc.Text())
+	}
+	return err
 }
 
 // writeNativeOffice renders an OOXML package without LibreOffice, reporting

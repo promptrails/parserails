@@ -15,11 +15,28 @@ fmt.Println(doc.Markdown())      // headings, lists, tables reconstructed
 fmt.Println(doc.Metadata.Title)  // <title>, <meta>, <html lang>
 ```
 
-Headings (`<h1>`–`<h6>`), paragraphs, lists (`<ul>`/`<ol>`), tables
+Headings (`<h1>`–`<h6>`), paragraphs, nested lists (`<ul>`/`<ol>`), tables
 (`<th>`/`<td>`) and images become blocks; `<script>`/`<style>` are dropped;
 inline markup flows into the surrounding text. Detection is strict — a
 `<!doctype html>` or an `<html>` tag — so a plain XML file is not mistaken for
 HTML.
+
+### Main-content extraction
+
+By default `ReadHTMLDocument` extracts the page's **main content** — the article
+— and drops the navigation, sidebars, headers, footers and ad/share widgets
+around it, which is what a RAG pipeline wants from a real web page. It prefers
+the semantic `<main>`/`<article>`, then the densest content container, and falls
+back to the whole `<body>` when nothing is clearly better (so a clean page or a
+fragment is never gutted).
+
+```go
+// Keep the whole document (navigation and all):
+doc, _ := parserails.ReadHTMLDocument(htmlBytes, parserails.HTMLOptions{FullDocument: true})
+
+// Render links as Markdown [text](url) instead of just their text:
+doc, _ = parserails.ReadHTMLDocument(htmlBytes, parserails.HTMLOptions{KeepLinks: true})
+```
 
 ## EPUB
 
@@ -47,19 +64,27 @@ table header.
 doc := parserails.ReadTextDocument(textBytes) // paragraphs split on blank lines
 ```
 
-## Detecting the format
+## One call for all of them
 
-[`Detect`/`Sniff`](formats.md) recognize these formats (`FormatHTML`,
-`FormatEPUB`, `FormatCSV`, `FormatText`), so you can route bytes to the right
-reader:
+`ReadDocument(data, format)` dispatches to the right reader — OOXML, HTML, EPUB,
+CSV/TSV or plain text — so you do not have to switch yourself:
 
 ```go
-switch parserails.Detect(name, data) {
-case parserails.FormatHTML:
-    doc, _ = parserails.ReadHTMLDocument(data)
-case parserails.FormatEPUB:
-    doc, _ = parserails.ReadEPUBDocument(data)
-case parserails.FormatCSV:
-    doc, _ = parserails.ReadDelimitedDocument(data)
+format := parserails.Detect(name, data)
+if format.NativelyReadable() {
+    doc, err := parserails.ReadDocument(data, format)
+    // doc.Markdown() / doc.Text() / doc.Blocks / doc.Metadata
 }
 ```
+
+The CLI parses these formats too:
+
+```bash
+parserails parse --format markdown page.html
+parserails parse --format json     book.epub
+parserails parse                   data.csv
+```
+
+[`Detect`/`Sniff`](formats.md) recognize them as `FormatHTML`, `FormatEPUB`,
+`FormatCSV` and `FormatText`, and `Extract` reads them inside archives and
+e-mail attachments.

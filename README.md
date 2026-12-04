@@ -67,7 +67,8 @@ before you pay for it.
 | PDF text layer only, without OCR | `ExtractText`, `ExtractTextData` | — |
 | Headings, tables and lists | `Document.Markdown`, `Document.Blocks` | `parse --format markdown` |
 | DOCX/XLSX/PPTX structure without LibreOffice | `ReadOfficeDocument` | `parse --native-office --format markdown` |
-| HTML / EPUB / CSV / plain text structure | `ReadHTMLDocument`, `ReadEPUBDocument`, `ReadDelimitedDocument`, `ReadTextDocument` | — |
+| HTML / EPUB / CSV / plain text structure | `ReadDocument` (or `ReadHTMLDocument`, `ReadEPUBDocument`, …) | `parse page.html`, `parse book.epub` |
+| Web page main content, boilerplate stripped | `ReadHTMLDocument` (default) | `parse --format markdown url.html` |
 | Split a parsed document into RAG chunks | `Document.Chunk` / `ChunkBlocks` | — |
 | Title, author, dates and other metadata | `Document.Metadata` / `OfficeDocument.Metadata` | — |
 | Archives, emails and embedded attachments | `Extract`, `ExtractFile` | `extract` |
