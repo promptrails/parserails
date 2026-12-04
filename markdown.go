@@ -34,7 +34,9 @@ func renderMarkdown(blocks []Block) string {
 		if text == "" && block.Kind != BlockTable && block.Kind != BlockFigure {
 			continue
 		}
-		if block.Kind != BlockListItem {
+		// A figure between list items (an item's own image) must not reset the
+		// list indentation context, or the next item drops to the top level.
+		if block.Kind != BlockListItem && block.Kind != BlockFigure {
 			listWidths = listWidths[:0]
 		}
 		// Consecutive list items form one list; everything else is separated

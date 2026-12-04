@@ -288,3 +288,44 @@ func TestEPUBMetadataCharged(t *testing.T) {
 		t.Errorf("EPUB metadata bypassed the byte budget: textlen=%d err=%v", len(node.Text), node.Err)
 	}
 }
+
+// TestReadEntryCappedReturnsPartialOnError corrupts a stored entry's bytes so
+// the final CRC check fails: readEntryCapped must still return the bytes it
+// decompressed (so the caller charges the work against its budget) alongside
+// the error, not drop them.
+func TestReadEntryCappedReturnsPartialOnError(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.CreateHeader(&zip.FileHeader{Name: "entry.txt", Method: zip.Store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("ABCDEFGHIJKLMNOP")
+	if _, err := w.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Flip a byte of the stored (uncompressed) content so the CRC no longer
+	// matches what is read back.
+	raw := buf.Bytes()
+	i := bytes.Index(raw, content)
+	if i < 0 {
+		t.Fatal("stored content not found in zip")
+	}
+	raw[i+2] ^= 0xFF
+
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _, err := readEntryCapped(zr, "entry.txt", -1)
+	if err == nil {
+		t.Fatal("expected a checksum error on corrupted content")
+	}
+	if len(data) != len(content) {
+		t.Errorf("partial data not returned on error: got %d bytes, want %d", len(data), len(content))
+	}
+}

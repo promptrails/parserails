@@ -1,15 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"time"
+
+	"golang.org/x/net/html/charset"
 
 	"github.com/promptrails/parserails"
 	"github.com/promptrails/parserails/ocr/httpocr"
@@ -147,7 +151,36 @@ func fetchURL(rawURL string) ([]byte, error) {
 	if len(data) > maxDownload {
 		return nil, fmt.Errorf("parserails: %s is larger than the %d-byte download limit", rawURL, maxDownload)
 	}
-	return data, nil
+	return decodeByContentType(data, resp.Header.Get("Content-Type")), nil
+}
+
+// decodeByContentType transcodes body to UTF-8 when the HTTP Content-Type
+// explicitly names a charset, so a page whose encoding is declared only in the
+// response header — not in a <meta> tag or a BOM, and so invisible to the
+// format reader's own sniffing past its prescan window — is read correctly.
+// A response with no charset parameter (every binary download among them) is
+// returned unchanged for the reader to handle as before.
+func decodeByContentType(body []byte, contentType string) []byte {
+	if contentType == "" {
+		return body
+	}
+	_, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return body
+	}
+	cs := strings.TrimSpace(params["charset"])
+	if cs == "" {
+		return body
+	}
+	r, err := charset.NewReaderLabel(cs, bytes.NewReader(body))
+	if err != nil {
+		return body // unknown label: leave the bytes for the reader to sniff
+	}
+	decoded, err := io.ReadAll(r)
+	if err != nil {
+		return body
+	}
+	return decoded
 }
 
 // oneFileArg checks that exactly one input was given.

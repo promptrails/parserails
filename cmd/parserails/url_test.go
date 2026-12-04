@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestIsURLAndInputName(t *testing.T) {
@@ -31,6 +32,71 @@ func TestFetchURL(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "hi") {
 		t.Errorf("body = %q", data)
+	}
+}
+
+// TestFetchURLDecodesHTTPCharset covers a page whose charset is declared only
+// in the HTTP Content-Type header (not a <meta> tag or BOM): fetchURL must
+// transcode it to UTF-8 so the format reader, which cannot see the header, is
+// not left with mojibake.
+func TestFetchURLDecodesHTTPCharset(t *testing.T) {
+	// "café" in ISO-8859-1: the é is the single byte 0xE9.
+	body := append([]byte("<html><body><p>caf"), 0xE9)
+	body = append(body, []byte("</p></body></html>")...)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=iso-8859-1")
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+
+	data, err := fetchURL(srv.URL)
+	if err != nil {
+		t.Fatalf("fetchURL: %v", err)
+	}
+	if !utf8.Valid(data) {
+		t.Fatalf("body is not valid UTF-8: %q", data)
+	}
+	if !strings.Contains(string(data), "café") {
+		t.Errorf("é was not decoded: %q", data)
+	}
+}
+
+// TestFetchURLLeavesBinaryUntouched confirms a response with no charset
+// parameter — e.g. a PDF download — is returned byte-for-byte, so transcoding
+// never corrupts binary content.
+func TestFetchURLLeavesBinaryUntouched(t *testing.T) {
+	raw := []byte{'%', 'P', 'D', 'F', '-', '1', '.', '7', 0xE9, 0x00, 0xFF}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/pdf")
+		_, _ = w.Write(raw)
+	}))
+	defer srv.Close()
+
+	data, err := fetchURL(srv.URL)
+	if err != nil {
+		t.Fatalf("fetchURL: %v", err)
+	}
+	if string(data) != string(raw) {
+		t.Errorf("binary body was altered: got %v want %v", data, raw)
+	}
+}
+
+func TestDecodeByContentType(t *testing.T) {
+	latin1 := append([]byte("caf"), 0xE9)
+	if got := string(decodeByContentType(latin1, "text/html; charset=iso-8859-1")); got != "café" {
+		t.Errorf("iso-8859-1: got %q", got)
+	}
+	// No charset parameter: returned unchanged.
+	if got := decodeByContentType(latin1, "text/html"); string(got) != string(latin1) {
+		t.Errorf("no charset should pass through: got %q", got)
+	}
+	// Empty Content-Type: unchanged.
+	if got := decodeByContentType(latin1, ""); string(got) != string(latin1) {
+		t.Errorf("empty content-type should pass through: got %q", got)
+	}
+	// Unknown label: unchanged (left for the reader to sniff).
+	if got := decodeByContentType(latin1, "text/html; charset=no-such-charset"); string(got) != string(latin1) {
+		t.Errorf("unknown charset should pass through: got %q", got)
 	}
 }
 

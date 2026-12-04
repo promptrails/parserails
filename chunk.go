@@ -205,8 +205,13 @@ func emit(chunks *[]Chunk, group []Block, ov *carry, cfg chunkConfig) {
 	*chunks = append(*chunks, c)
 
 	if cfg.overlap > 0 {
-		op, ok := overlapProvenance(group, cfg.overlap)
-		*ov = carry{text: tail(body, cfg.overlap), pages: op, kinds: ok, has: true}
+		// Take the overlap from the whole emitted chunk, so a short body still
+		// carries a full overlap (reaching back into the prefix when needed).
+		nextPages, nextKinds := overlapProvenance(group, cfg.overlap)
+		if len(body) < cfg.overlap {
+			nextPages, nextKinds = pages, kinds // the tail reaches into the carried-in text
+		}
+		*ov = carry{text: tail(text, cfg.overlap), pages: nextPages, kinds: nextKinds, has: true}
 	} else {
 		*ov = carry{}
 	}

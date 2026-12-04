@@ -138,9 +138,11 @@ func readEntryCapped(zr *zip.Reader, name string, cap int64) (data []byte, trunc
 			return nil, false, err
 		}
 		defer func() { _ = rc.Close() }()
+		// io.ReadAll returns the bytes decompressed so far alongside an error
+		// (e.g. a checksum failure); keep them so the caller charges the work.
 		data, err = io.ReadAll(io.LimitReader(rc, cap+1))
 		if err != nil {
-			return nil, false, err
+			return data, false, err
 		}
 		if int64(len(data)) > cap {
 			return data[:cap], true, nil

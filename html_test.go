@@ -427,6 +427,69 @@ func TestHTMLTableRowspanShortRow(t *testing.T) {
 	}
 }
 
+func TestHTMLTableRowHeaderNotPromoted(t *testing.T) {
+	// A <th scope="row"> labels its row; it must not be swallowed into the
+	// table header. Here the real column header is the second row, so the
+	// leading scope="row" row must survive as data, not become the header.
+	src := `<html><body><table>
+	<tr><th scope="row">Alice</th><td>90</td></tr>
+	<tr><th>Name</th><th>Score</th></tr>
+	</table></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	var tbl *Block
+	for i := range doc.Blocks {
+		if doc.Blocks[i].Kind == BlockTable {
+			tbl = &doc.Blocks[i]
+		}
+	}
+	if tbl == nil {
+		t.Fatal("no table block")
+	}
+	if len(tbl.Header) != 2 || tbl.Header[0].Text != "Name" || tbl.Header[1].Text != "Score" {
+		t.Errorf("header should be the plain-th row: %+v", tbl.Header)
+	}
+	if len(tbl.Rows) != 1 || tbl.Rows[0][0].Text != "Alice" {
+		t.Errorf("scope=row row was not kept as data: %+v", tbl.Rows)
+	}
+}
+
+func TestHTMLTableRowspanStopsAtRowGroup(t *testing.T) {
+	// A rowspan declared in <thead> must not bleed into <tbody>; the first body
+	// cell belongs in column 0, not shifted right by a phantom carry.
+	src := `<html><body><table>
+	<thead><tr><th rowspan="2">H</th><th>X</th></tr></thead>
+	<tbody><tr><td>A</td></tr><tr><td>B</td></tr></tbody>
+	</table></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	var tbl *Block
+	for i := range doc.Blocks {
+		if doc.Blocks[i].Kind == BlockTable {
+			tbl = &doc.Blocks[i]
+		}
+	}
+	if tbl == nil || len(tbl.Rows) != 2 {
+		t.Fatalf("rows: %+v", tbl)
+	}
+	if tbl.Rows[0][0].Text != "A" {
+		t.Errorf("rowspan bled across the thead/tbody boundary: %+v", tbl.Rows[0])
+	}
+}
+
+func TestMarkdownFigureBetweenListItemsKeepsIndent(t *testing.T) {
+	// An item's own image sits between its nested items; it must not reset the
+	// list indentation, or the following nested item drops to the top level.
+	blocks := []Block{
+		{Kind: BlockListItem, Indent: 0, Text: "First"},
+		{Kind: BlockListItem, Indent: 1, Text: "Nested"},
+		{Kind: BlockFigure, ID: "img1"},
+		{Kind: BlockListItem, Indent: 1, Text: "Nested2"},
+	}
+	md := renderMarkdown(blocks)
+	if !strings.Contains(md, "  - Nested2") {
+		t.Errorf("nested item lost its indent after a figure:\n%s", md)
+	}
+}
+
 func TestHTMLReversedOrderedList(t *testing.T) {
 	src := `<html><body><ol reversed><li>a</li><li>b</li><li>c</li></ol></body></html>`
 	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})

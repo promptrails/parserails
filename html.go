@@ -360,7 +360,9 @@ func (w htmlWalker) htmlTable(table *html.Node) (Block, bool) {
 			}
 			cell := cells[ci]
 			ci++
-			if cell.DataAtom == atom.Th {
+			// A <th scope="row"> labels its row, not the table; it must not
+			// promote the whole row to the header.
+			if cell.DataAtom == atom.Th && !strings.EqualFold(htmlAttr(cell, "scope"), "row") {
 				isHeader = true
 			}
 			text := normalizeSpace(w.gatherInline(cell))
@@ -396,9 +398,15 @@ func (w htmlWalker) htmlTable(table *html.Node) (Block, bool) {
 			if c.Type != html.ElementNode {
 				continue
 			}
-			if c.DataAtom == atom.Tr {
+			switch c.DataAtom {
+			case atom.Tr:
 				visitRow(c)
-			} else {
+			case atom.Thead, atom.Tbody, atom.Tfoot:
+				// A rowspan cannot cross a row-group boundary.
+				clear(carries)
+				walkRows(c)
+				clear(carries)
+			default:
 				walkRows(c)
 			}
 		}

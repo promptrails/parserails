@@ -205,3 +205,35 @@ func TestChunkOverlapProvenanceSpansBlocks(t *testing.T) {
 		t.Errorf("no chunk carried the multi-block overlap's provenance; chunks=%+v", chunks)
 	}
 }
+
+func TestChunkOverlapShortBodyReachesPrefix(t *testing.T) {
+	// A middle chunk whose own body is shorter than the overlap: its overlap
+	// must be taken from the whole emitted chunk (prefix + body), so the page
+	// that prefix came from is still cited by the next chunk — not dropped
+	// because only the short body was considered.
+	blocks := []Block{
+		{Kind: BlockParagraph, Text: "AAAAAAAAAA", Page: 0},
+		{Kind: BlockParagraph, Text: "cc", Page: 1},
+		{Kind: BlockParagraph, Text: "DDDDDDDDDD", Page: 2},
+	}
+	chunks := ChunkBlocks(blocks, ChunkOptions{MaxChars: 14, Overlap: 9})
+
+	// The chunk that carries the page-2 body must also cite page 0, reached
+	// through the short page-1 chunk's overlap.
+	found := false
+	for _, c := range chunks {
+		if !strings.Contains(c.Text, "DDDDDDDDDD") {
+			continue
+		}
+		has0 := false
+		for _, p := range c.Pages {
+			has0 = has0 || p == 0
+		}
+		if has0 {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("short-body overlap dropped the prefix provenance; chunks=%+v", chunks)
+	}
+}
