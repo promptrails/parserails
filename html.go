@@ -7,7 +7,18 @@ import (
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
+	"golang.org/x/net/html/charset"
 )
+
+// parseHTML decodes the document from its declared charset (html.Parse needs
+// UTF-8 and does not do this itself) and parses it.
+func parseHTML(data []byte) (*html.Node, error) {
+	r, err := charset.NewReader(bytes.NewReader(data), "")
+	if err != nil {
+		r = bytes.NewReader(data) // undetectable charset: parse the bytes as-is
+	}
+	return html.Parse(r)
+}
 
 // HTMLOptions tunes HTML reading.
 type HTMLOptions struct {
@@ -32,7 +43,7 @@ func ReadHTMLDocument(data []byte, opts ...HTMLOptions) (*OfficeDocument, error)
 	if len(opts) > 0 {
 		opt = opts[0]
 	}
-	root, err := html.Parse(bytes.NewReader(data))
+	root, err := parseHTML(data)
 	if err != nil {
 		return nil, fmt.Errorf("parserails: parse html: %w", err)
 	}
@@ -55,7 +66,7 @@ func ReadHTMLDocument(data []byte, opts ...HTMLOptions) (*OfficeDocument, error)
 // boilerplate stripping). It is what the EPUB reader uses for each content
 // document, whose markup is already clean.
 func htmlDocBlocks(data []byte) ([]Block, error) {
-	root, err := html.Parse(bytes.NewReader(data))
+	root, err := parseHTML(data)
 	if err != nil {
 		return nil, fmt.Errorf("parserails: parse html: %w", err)
 	}
@@ -153,9 +164,12 @@ func (w htmlWalker) skipElement(n *html.Node) bool {
 		return false
 	}
 	switch n.DataAtom {
-	case atom.Nav, atom.Aside, atom.Footer, atom.Header, atom.Form:
+	case atom.Nav, atom.Aside, atom.Footer, atom.Form:
 		return true
 	}
+	// <header> is not stripped: a page-level header sits outside the chosen main
+	// content and is excluded by selection, while an <article>'s own <header>
+	// (which holds its title) is real content.
 	return matchesBoilerplate(n)
 }
 
@@ -168,8 +182,9 @@ func (w htmlWalker) emitList(list *html.Node, ordered bool, depth int, blocks *[
 			continue
 		}
 		n++
-		if text := normalizeSpace(w.liDirectText(li)); text != "" {
-			b := Block{Kind: BlockListItem, Text: text, Ordered: ordered, Indent: depth}
+		text, figures, nested := w.scanListItem(li)
+		if t := normalizeSpace(text); t != "" {
+			b := Block{Kind: BlockListItem, Text: t, Ordered: ordered, Indent: depth}
 			if ordered {
 				b.Marker = fmt.Sprintf("%d.", n)
 			} else {
@@ -177,26 +192,48 @@ func (w htmlWalker) emitList(list *html.Node, ordered bool, depth int, blocks *[
 			}
 			*blocks = append(*blocks, b)
 		}
-		w.emitFigures(li, blocks)
-		for child := li.FirstChild; child != nil; child = child.NextSibling {
-			if child.Type == html.ElementNode && (child.DataAtom == atom.Ul || child.DataAtom == atom.Ol) {
-				w.emitList(child, child.DataAtom == atom.Ol, depth+1, blocks)
-			}
+		*blocks = append(*blocks, figures...)
+		for _, nl := range nested {
+			w.emitList(nl, nl.DataAtom == atom.Ol, depth+1, blocks)
 		}
 	}
 }
 
-// liDirectText gathers a list item's own inline text, excluding any nested
-// lists (which become their own items).
-func (w htmlWalker) liDirectText(li *html.Node) string {
+// scanListItem gathers a list item's own text, its own figures, and the nested
+// lists to recurse into — all in one pass, stopping at a nested <ul>/<ol> (and
+// reaching one through intervening containers) so a nested list's text and
+// figures are not also attributed to this item.
+func (w htmlWalker) scanListItem(li *html.Node) (text string, figures []Block, nested []*html.Node) {
 	var b strings.Builder
-	for c := li.FirstChild; c != nil; c = c.NextSibling {
-		if c.Type == html.ElementNode && (c.DataAtom == atom.Ul || c.DataAtom == atom.Ol) {
-			continue
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			switch {
+			case c.Type == html.TextNode:
+				b.WriteString(c.Data)
+			case c.Type != html.ElementNode:
+			case c.DataAtom == atom.Ul || c.DataAtom == atom.Ol:
+				nested = append(nested, c) // its own text/figures come from recursion
+			case c.DataAtom == atom.Script || c.DataAtom == atom.Style:
+			case c.DataAtom == atom.Img:
+				if fig, ok := imgFigure(c); ok {
+					figures = append(figures, fig)
+				}
+			case c.DataAtom == atom.Br:
+				b.WriteByte(' ')
+			case isInlineElement(c.DataAtom):
+				b.WriteString(w.gatherInlineNode(c))
+			default:
+				// A block container inside the item: keep a boundary and descend
+				// to find its text, figures and any nested lists.
+				b.WriteByte(' ')
+				walk(c)
+				b.WriteByte(' ')
+			}
 		}
-		b.WriteString(w.gatherInlineNode(c))
 	}
-	return b.String()
+	walk(li)
+	return b.String(), figures, nested
 }
 
 // htmlTable builds a table block, taking a <th> row (or the first row) as the

@@ -55,13 +55,20 @@ func detectDelimiter(data []byte) rune {
 		case c == '"':
 			inQuote = !inQuote
 		case inQuote:
-			// delimiters inside a quoted field don't count
+			// delimiters (and newlines) inside a quoted field don't count
+		case c == '\n':
+			// Decide from the first record only, like the header row.
+			return pick(commas, tabs)
 		case c == ',':
 			commas++
 		case c == '\t':
 			tabs++
 		}
 	}
+	return pick(commas, tabs)
+}
+
+func pick(commas, tabs int) rune {
 	if tabs > commas {
 		return '\t'
 	}

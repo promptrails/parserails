@@ -404,7 +404,16 @@ func (w *walker) read(ctx context.Context, node *Node, data []byte) {
 			return
 		}
 		node.Text = text
-	case node.Format == FormatHTML, node.Format == FormatEPUB, node.Format == FormatCSV:
+	case node.Format == FormatEPUB:
+		// Bound the spine's decompression to the walk's remaining budget: an
+		// EPUB is a ZIP and can expand to far more than its file size.
+		doc, err := readEPUB(data, w.remaining)
+		if err != nil {
+			node.Err = err
+			return
+		}
+		node.Text = doc.Text()
+	case node.Format == FormatHTML, node.Format == FormatCSV:
 		doc, err := ReadDocument(data, node.Format)
 		if err != nil {
 			node.Err = err

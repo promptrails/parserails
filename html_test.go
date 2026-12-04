@@ -3,6 +3,7 @@ package parserails
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestReadHTMLStructure(t *testing.T) {
@@ -212,5 +213,61 @@ func TestHTMLCellBlockBoundary(t *testing.T) {
 	}
 	if !strings.Contains(cell, "First") || !strings.Contains(cell, "Second") {
 		t.Errorf("cell text lost: %q", cell)
+	}
+}
+
+func TestHTMLArticleHeaderKept(t *testing.T) {
+	src := `<html><body><header><nav>site nav</nav></header><article><header><h1>Article Title</h1></header><p>` + strings.Repeat("body text here. ", 20) + `</p></article></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src))
+	if !strings.Contains(doc.Markdown(), "Article Title") {
+		t.Errorf("article-local header dropped:\n%s", doc.Markdown())
+	}
+}
+
+func TestHTMLCharsetDecoded(t *testing.T) {
+	// Windows-1252: 'é' is byte 0xE9.
+	data := append([]byte(`<html><head><meta charset="windows-1252"></head><body><article><p>caf`), 0xE9)
+	data = append(data, []byte(`</p></article></body></html>`)...)
+	doc, _ := ReadHTMLDocument(data, HTMLOptions{FullDocument: true})
+	txt := doc.Text()
+	if !strings.Contains(txt, "café") {
+		t.Errorf("charset not decoded: %q", txt)
+	}
+	if !utf8.ValidString(txt) {
+		t.Error("output is not valid UTF-8")
+	}
+}
+
+func TestHTMLNestedListFigureNotDuplicated(t *testing.T) {
+	src := `<html><body><ul><li>outer<img src="x.png" alt="pic"><ul><li>inner</li></ul></li></ul></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	figs := 0
+	for _, b := range doc.Blocks {
+		if b.Kind == BlockFigure {
+			figs++
+		}
+	}
+	if figs != 1 {
+		t.Errorf("image should appear once, got %d figures: %+v", figs, doc.Blocks)
+	}
+}
+
+func TestHTMLNestedListThroughContainer(t *testing.T) {
+	src := `<html><body><ul><li>outer<div><ul><li>inner</li></ul></div></li></ul></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	var items []Block
+	for _, b := range doc.Blocks {
+		if b.Kind == BlockListItem {
+			items = append(items, b)
+		}
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 items (outer, inner), got %d: %+v", len(items), items)
+	}
+	if items[0].Indent != 0 || items[1].Indent != 1 {
+		t.Errorf("indents = %d,%d want 0,1", items[0].Indent, items[1].Indent)
+	}
+	if strings.Contains(items[0].Text, "inner") {
+		t.Errorf("outer item swallowed the nested list text: %q", items[0].Text)
 	}
 }

@@ -16,16 +16,25 @@ import (
 // order. Each content document is parsed with the same HTML reader, so the
 // result has the usual Blocks/Markdown/Text plus metadata from the OPF.
 func ReadEPUBDocument(data []byte) (*OfficeDocument, error) {
+	return readEPUB(data, 0)
+}
+
+// readEPUB reads an EPUB, bounding the total decompressed content to maxBytes
+// (0 = unbounded). The bound guards against a small EPUB whose spine
+// decompresses to far more than its file size, which matters when it is read
+// inside Extract's byte budget.
+func readEPUB(data []byte, maxBytes int64) (*OfficeDocument, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, fmt.Errorf("parserails: read epub: %w", err)
 	}
 
+	// The OPF package is small; cap it defensively.
 	opfPath, err := epubRootfile(zr)
 	if err != nil {
 		return nil, err
 	}
-	opfData, err := zipEntry(zr, opfPath)
+	opfData, err := zipEntryLimited(zr, opfPath, 4<<20)
 	if err != nil {
 		return nil, fmt.Errorf("parserails: read epub package: %w", err)
 	}
@@ -42,20 +51,32 @@ func ReadEPUBDocument(data []byte) (*OfficeDocument, error) {
 	opfDir := path.Dir(opfPath)
 
 	var blocks []Block
+	var read int64
 	for _, ref := range pkg.Spine.ItemRefs {
 		it, ok := href[ref.IDRef]
 		if !ok || !isXHTMLMedia(it.MediaType) {
 			continue
 		}
-		content, err := zipEntry(zr, resolveHref(opfDir, it.Href))
+		limit := int64(-1) // unbounded
+		if maxBytes > 0 {
+			if read >= maxBytes {
+				break
+			}
+			limit = maxBytes - read
+		}
+		content, err := zipEntryLimited(zr, resolveHref(opfDir, it.Href), limit)
 		if err != nil {
 			continue
 		}
+		read += int64(len(content))
 		bl, err := htmlDocBlocks(content)
 		if err != nil {
 			continue
 		}
 		blocks = append(blocks, bl...)
+		if maxBytes > 0 && read >= maxBytes {
+			break
+		}
 	}
 
 	return &OfficeDocument{Format: FormatEPUB, Blocks: blocks, Metadata: pkg.metadata()}, nil

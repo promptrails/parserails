@@ -141,6 +141,16 @@ func parseW3CDate(s string) (t time.Time) {
 
 // zipEntry reads one file out of a package.
 func zipEntry(zr *zip.Reader, name string) ([]byte, error) {
+	return zipEntryLimited(zr, name, maxChildBytes)
+}
+
+// zipEntryLimited reads a zip entry, decompressing at most limit bytes (a
+// negative limit falls back to maxChildBytes). It bounds decompression so a
+// small archive cannot expand to exhaust memory.
+func zipEntryLimited(zr *zip.Reader, name string, limit int64) ([]byte, error) {
+	if limit < 0 {
+		limit = maxChildBytes
+	}
 	for _, f := range zr.File {
 		if f.Name != name {
 			continue
@@ -150,7 +160,7 @@ func zipEntry(zr *zip.Reader, name string) ([]byte, error) {
 			return nil, err
 		}
 		defer func() { _ = rc.Close() }()
-		return io.ReadAll(io.LimitReader(rc, maxChildBytes))
+		return io.ReadAll(io.LimitReader(rc, limit))
 	}
 	return nil, fmt.Errorf("parserails: %s missing from package", name)
 }

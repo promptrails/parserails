@@ -3,6 +3,7 @@ package parserails
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"strings"
 	"testing"
 )
@@ -127,5 +128,49 @@ func TestCSVDelimiterIgnoresQuotedComma(t *testing.T) {
 	}
 	if len(tbl.Rows) != 1 || tbl.Rows[0][1].Text != "42" {
 		t.Errorf("rows wrong: %+v", tbl.Rows)
+	}
+}
+
+func TestTSVWithCommasInData(t *testing.T) {
+	doc, err := ReadDelimitedDocument([]byte("name\tdescription\nAda\tone,two,three,four\n"))
+	if err != nil {
+		t.Fatalf("ReadDelimitedDocument: %v", err)
+	}
+	tbl := doc.Blocks[0]
+	if len(tbl.Header) != 2 || tbl.Header[1].Text != "description" {
+		t.Errorf("header should be 2 tab columns: %+v", tbl.Header)
+	}
+	if len(tbl.Rows) != 1 || tbl.Rows[0][1].Text != "one,two,three,four" {
+		t.Errorf("data row wrong: %+v", tbl.Rows)
+	}
+}
+
+func TestEPUBExtractionRespectsByteBudget(t *testing.T) {
+	// An EPUB whose chapter decompresses to far more than the budget.
+	big := "<html><body><p>" + strings.Repeat("word ", 5000) + "</p></body></html>"
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	write := func(name, body string) {
+		w, _ := zw.Create(name)
+		_, _ = w.Write([]byte(body))
+	}
+	write("mimetype", "application/epub+zip")
+	write("META-INF/container.xml", `<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="c.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`)
+	write("c.opf", `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="c1" href="big.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>`)
+	write("big.xhtml", big)
+	_ = zw.Close()
+
+	p, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	node, err := p.Extract(context.Background(), buf.Bytes(), ExtractOptions{MaxBytes: 4096})
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	if len(node.Text) > 8192 { // bounded near the budget, not the full ~25KB
+		t.Errorf("EPUB text not bounded by the budget: %d bytes", len(node.Text))
 	}
 }
