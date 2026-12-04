@@ -236,13 +236,17 @@ func (w htmlWalker) emitList(list *html.Node, ordered bool, depth int, blocks *[
 	// Ordered lists honor start, reversed and per-item value.
 	num, step := 1, 1
 	if ordered {
+		hasStart := false
 		if s := htmlAttr(list, "start"); s != "" {
 			if v, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
-				num = v
+				num, hasStart = v, true
 			}
 		}
 		if hasAttr(list, "reversed") {
 			step = -1
+			if !hasStart {
+				num = countListItems(list) // reversed defaults to the item count
+			}
 		}
 	}
 	for li := list.FirstChild; li != nil; li = li.NextSibling {
@@ -337,7 +341,10 @@ func (w htmlWalker) htmlTable(table *html.Node) (Block, bool) {
 		var row []Cell
 		isHeader := false
 		col, ci := 0, 0
-		for ci < len(cells) || carries[col] != nil {
+		// Keep going while explicit cells remain or a rowspan carry still sits at
+		// or beyond the current column — a short row must still advance the
+		// carries past it, or later values land under the wrong column.
+		for ci < len(cells) || hasCarryFrom(carries, col) {
 			if c := carries[col]; c != nil {
 				row = append(row, Cell{}) // position occupied by a rowspan above
 				c.rowsLeft--
@@ -347,14 +354,21 @@ func (w htmlWalker) htmlTable(table *html.Node) (Block, bool) {
 				col++
 				continue
 			}
+			if ci >= len(cells) {
+				col++ // a gap before a later carry; leave the column empty
+				continue
+			}
 			cell := cells[ci]
 			ci++
 			if cell.DataAtom == atom.Th {
 				isHeader = true
 			}
 			text := normalizeSpace(w.gatherInline(cell))
-			colspan := attrInt(cell, "colspan", 1)
-			rowspan := attrInt(cell, "rowspan", 1)
+			colspan := clampSpan(attrInt(cell, "colspan", 1))
+			rowspan := clampSpan(attrInt(cell, "rowspan", 1))
+			if len(row) > maxTableCells { // guard against span-driven blow-up
+				break
+			}
 			for k := 0; k < colspan; k++ {
 				c := Cell{}
 				if k == 0 {
@@ -403,12 +417,48 @@ func (w htmlWalker) htmlTable(table *html.Node) (Block, bool) {
 
 type rowspanCarry struct{ rowsLeft int }
 
+// Table span and size bounds, to keep a hostile colspan/rowspan from exhausting
+// memory. 1000 is the HTML colspan maximum; the per-row cap bounds the grid.
+const (
+	maxSpan       = 1000
+	maxTableCells = 4096
+)
+
 // attrInt reads an integer attribute, clamped to at least 1, with a default.
 func attrInt(n *html.Node, key string, def int) int {
 	if v, err := strconv.Atoi(strings.TrimSpace(htmlAttr(n, key))); err == nil && v >= 1 {
 		return v
 	}
 	return def
+}
+
+// countListItems counts a list's direct <li> children.
+func countListItems(list *html.Node) int {
+	n := 0
+	for c := list.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && c.DataAtom == atom.Li {
+			n++
+		}
+	}
+	return n
+}
+
+// clampSpan bounds a colspan/rowspan to a sane maximum.
+func clampSpan(n int) int {
+	if n > maxSpan {
+		return maxSpan
+	}
+	return n
+}
+
+// hasCarryFrom reports whether any rowspan carry sits at column col or beyond.
+func hasCarryFrom(carries map[int]*rowspanCarry, col int) bool {
+	for c := range carries {
+		if c >= col {
+			return true
+		}
+	}
+	return false
 }
 
 // emitFigures emits a figure block for each <img> descendant.

@@ -3,6 +3,7 @@ package parserails
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -376,5 +377,66 @@ func TestHTMLListItemBoilerplateStripped(t *testing.T) {
 	txt := doc.Text()
 	if strings.Contains(txt, "hidden template") || strings.Contains(txt, "Share this") {
 		t.Errorf("list-item boilerplate not stripped: %q", txt)
+	}
+}
+
+func TestHTMLTableColspanBounded(t *testing.T) {
+	// A hostile colspan must not allocate a billion cells.
+	src := `<html><body><table><tr><td colspan="1000000000">x</td></tr></table></body></html>`
+	done := make(chan int, 1)
+	go func() {
+		doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+		n := 0
+		for _, b := range doc.Blocks {
+			if b.Kind == BlockTable {
+				n = len(b.Header) + len(b.Rows)
+			}
+		}
+		done <- n
+	}()
+	select {
+	case n := <-done:
+		if n > maxSpan+10 {
+			t.Errorf("colspan not bounded: %d cells", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("colspan expansion did not terminate (unbounded allocation)")
+	}
+}
+
+func TestHTMLTableRowspanShortRow(t *testing.T) {
+	src := `<html><body><table>
+	<tr><td>A</td><td>B</td><td rowspan="2">C</td></tr>
+	<tr><td>D</td></tr>
+	<tr><td>E</td><td>F</td><td>G</td></tr>
+	</table></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	var tbl *Block
+	for i := range doc.Blocks {
+		if doc.Blocks[i].Kind == BlockTable {
+			tbl = &doc.Blocks[i]
+		}
+	}
+	// Header=[A,B,C]; row0=[D,"",""(carry)]; row1=[E,F,G].
+	if tbl == nil || len(tbl.Rows) != 2 {
+		t.Fatalf("rows: %+v", tbl)
+	}
+	last := tbl.Rows[1]
+	if len(last) != 3 || last[0].Text != "E" || last[1].Text != "F" || last[2].Text != "G" {
+		t.Errorf("rowspan short-row misaligned: %+v", last)
+	}
+}
+
+func TestHTMLReversedOrderedList(t *testing.T) {
+	src := `<html><body><ol reversed><li>a</li><li>b</li><li>c</li></ol></body></html>`
+	doc, _ := ReadHTMLDocument([]byte(src), HTMLOptions{FullDocument: true})
+	var markers []string
+	for _, b := range doc.Blocks {
+		if b.Kind == BlockListItem {
+			markers = append(markers, b.Marker)
+		}
+	}
+	if len(markers) != 3 || markers[0] != "3." || markers[1] != "2." || markers[2] != "1." {
+		t.Errorf("reversed markers = %v, want [3. 2. 1.]", markers)
 	}
 }
