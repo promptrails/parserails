@@ -1,6 +1,6 @@
 module github.com/promptrails/parserails
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/klippa-app/go-pdfium v1.21.6
